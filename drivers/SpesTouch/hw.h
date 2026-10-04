@@ -120,7 +120,7 @@
 #define TS_PIN_I2C_FUNC          1
 #define TS_PIN_IRQ               80   /* WEST, active low, pull-up */
 #define TS_PIN_RESET             86   /* WEST, active low */
-#define TS_PIN_AVDD              36   /* EAST, output high */
+#define TS_PIN_AVDD              98   /* SOUTH, output high */
 #define TS_MAX_CONTACTS          10
 #define TS_DISPLAY_X             1080
 #define TS_DISPLAY_Y             2400

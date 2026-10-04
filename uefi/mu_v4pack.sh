@@ -3,7 +3,8 @@
 # ABL here silently ignores v1 images; v4 works. Shim is PIC, so text_offset -> 0.
 set -e
 IN=$1; OUT=$2; T=$(mktemp -d)
-MKB=${MKBOOTIMG_DIR:?set MKBOOTIMG_DIR to a checkout of android.googlesource.com/platform/system/tools/mkbootimg}
+MKB=${MKBOOTIMG_DIR:-/home/ahmed/work/mkbootimg}
+[ -d "$MKB" ] || { echo "MKBOOTIMG_DIR not found: $MKB" >&2; exit 1; }
 python3 $MKB/unpack_bootimg.py --boot_img "$IN" --out $T >/dev/null
 gzip -dc $T/kernel > $T/Image 2>/dev/null || true
 python3 - "$T/Image" <<PY

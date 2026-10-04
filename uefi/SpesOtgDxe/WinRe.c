@@ -157,6 +157,7 @@ STATIC UINTN HitTest(UINTN X, UINTN Y)
 
 #define TLMM_PIN(tile, pin)  (0x00400000UL + (tile) + (pin) * 0x1000UL)
 #define TLMM_WEST            0x00100000UL
+#define TLMM_SOUTH           0x00500000UL
 #define TLMM_EAST            0x00900000UL
 #define TLMM_CTL(func, pull, ma, oe)  (((pull) & 3) | ((func) << 2) | ((((ma) / 2) - 1) << 6) | ((oe) ? (1u << 9) : 0))
 #define TS_ADDR              0x38
@@ -164,9 +165,9 @@ STATIC UINTN HitTest(UINTN X, UINTN Y)
 #define TS_SCL               7
 #define TS_IRQ               80    /* WEST, active low */
 #define TS_RESET             86    /* WEST, active low */
-#define TS_AVDD              36    /* EAST, output high */
-#define TS_RAW_X             1350  /* FT5452 fw 0x36 reports 1.25x the panel */
-#define TS_RAW_Y             3000
+#define TS_AVDD              98    /* SOUTH, output high */
+#define TS_RAW_X             1080  /* spes display coords 1080x2400 */
+#define TS_RAW_Y             2400
 #define TS_DATA_LEN          (3 + 6 * 10)
 
 STATIC BOOLEAN mTouch;
@@ -186,8 +187,8 @@ STATIC VOID TouchInit(VOID)
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 0, 2, FALSE));
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 0, 2, FALSE));
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_IRQ), TLMM_CTL (0, 3, 8, FALSE));
-  MmioWrite32 (TLMM_PIN (TLMM_EAST, TS_AVDD) + 4, 2);
-  MmioWrite32 (TLMM_PIN (TLMM_EAST, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
+  MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD) + 4, 2);
+  MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
 
   s = GeniOpen (&gSpesSe2);
   if (!EFI_ERROR (s)) {

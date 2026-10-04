@@ -173,7 +173,7 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
     if (NT_SUCCESS(status)) status = TlmmPinMap(&Ctx->PinScl, TLMM_TILE_WEST, TS_PIN_I2C_SCL);
     if (NT_SUCCESS(status)) status = TlmmPinMap(&Ctx->PinIrq, TLMM_TILE_WEST, TS_PIN_IRQ);
     if (NT_SUCCESS(status)) status = TlmmPinMap(&Ctx->PinReset, TLMM_TILE_WEST, TS_PIN_RESET);
-    if (NT_SUCCESS(status)) status = TlmmPinMap(&Ctx->PinAvdd, TLMM_TILE_EAST, TS_PIN_AVDD);
+    if (NT_SUCCESS(status)) status = TlmmPinMap(&Ctx->PinAvdd, TLMM_TILE_SOUTH, TS_PIN_AVDD);
     LogPrint("TLMM map: %08x\n", status);
     if (!NT_SUCCESS(status)) {
         return status;
