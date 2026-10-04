@@ -18,6 +18,7 @@
 #include <Library/DxeServicesLib.h>
 #include <Library/BmpSupportLib.h>
 #include <Library/TimerLib.h>
+#include <Library/PrintLib.h>
 #include <Protocol/GraphicsOutput.h>
 #include "SpesOtg.h"
 
@@ -81,6 +82,79 @@ STATIC VOID Fill(UINTN X, UINTN Y, UINTN W, UINTN H, UINT8 Grey)
   mGop->Blt (mGop, &c, EfiBltVideoFill, 0, 0, X, Y, W, H, 0);
 }
 
+STATIC VOID FillColor(UINTN X, UINTN Y, UINTN W, UINTN H, UINT8 R, UINT8 G, UINT8 B)
+{
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL c = { B, G, R, 0 };
+
+  mGop->Blt (mGop, &c, EfiBltVideoFill, 0, 0, X, Y, W, H, 0);
+}
+
+STATIC CONST UINT8 mFont5x7[][5] = {
+  [' '] = {0x00, 0x00, 0x00, 0x00, 0x00},
+  ['0'] = {0x3E, 0x51, 0x49, 0x45, 0x3E},
+  ['1'] = {0x00, 0x42, 0x7F, 0x40, 0x00},
+  ['2'] = {0x42, 0x61, 0x51, 0x49, 0x46},
+  ['3'] = {0x21, 0x41, 0x45, 0x4B, 0x31},
+  ['4'] = {0x18, 0x14, 0x12, 0x7F, 0x10},
+  ['5'] = {0x27, 0x45, 0x45, 0x45, 0x39},
+  ['6'] = {0x3C, 0x4A, 0x49, 0x49, 0x30},
+  ['7'] = {0x01, 0x71, 0x09, 0x05, 0x03},
+  ['8'] = {0x36, 0x49, 0x49, 0x49, 0x36},
+  ['9'] = {0x06, 0x49, 0x49, 0x29, 0x1E},
+  [':'] = {0x00, 0x36, 0x36, 0x00, 0x00},
+  ['='] = {0x14, 0x14, 0x14, 0x14, 0x14},
+  ['-'] = {0x08, 0x08, 0x08, 0x08, 0x08},
+  ['A'] = {0x7E, 0x11, 0x11, 0x11, 0x7E},
+  ['B'] = {0x7F, 0x49, 0x49, 0x49, 0x36},
+  ['C'] = {0x3E, 0x41, 0x41, 0x41, 0x22},
+  ['D'] = {0x7F, 0x41, 0x41, 0x22, 0x1C},
+  ['E'] = {0x7F, 0x49, 0x49, 0x49, 0x41},
+  ['F'] = {0x7F, 0x09, 0x09, 0x09, 0x01},
+  ['G'] = {0x3E, 0x41, 0x49, 0x49, 0x7A},
+  ['H'] = {0x7F, 0x08, 0x08, 0x08, 0x7F},
+  ['I'] = {0x00, 0x41, 0x7F, 0x41, 0x00},
+  ['K'] = {0x7F, 0x08, 0x14, 0x22, 0x41},
+  ['L'] = {0x7F, 0x40, 0x40, 0x40, 0x40},
+  ['M'] = {0x7F, 0x02, 0x0C, 0x02, 0x7F},
+  ['N'] = {0x7F, 0x04, 0x08, 0x10, 0x7F},
+  ['O'] = {0x3E, 0x41, 0x41, 0x41, 0x3E},
+  ['P'] = {0x7F, 0x09, 0x09, 0x09, 0x06},
+  ['R'] = {0x7F, 0x09, 0x19, 0x29, 0x46},
+  ['S'] = {0x46, 0x49, 0x49, 0x49, 0x31},
+  ['T'] = {0x01, 0x01, 0x7F, 0x01, 0x01},
+  ['U'] = {0x3F, 0x40, 0x40, 0x40, 0x3F},
+  ['V'] = {0x1F, 0x20, 0x40, 0x20, 0x1F},
+  ['W'] = {0x7F, 0x20, 0x18, 0x20, 0x7F},
+  ['X'] = {0x63, 0x14, 0x08, 0x14, 0x63},
+  ['Y'] = {0x07, 0x08, 0x70, 0x08, 0x07},
+  ['Z'] = {0x61, 0x51, 0x49, 0x45, 0x43},
+  ['x'] = {0x63, 0x14, 0x08, 0x14, 0x63},
+};
+
+STATIC VOID DrawChar(UINTN X, UINTN Y, CHAR8 Ch, UINTN Scale, UINT8 R, UINT8 G, UINT8 B)
+{
+  UINT8 col, row, bits;
+  if ((UINTN)(UINT8)Ch >= ARRAY_SIZE (mFont5x7)) {
+    Ch = ' ';
+  }
+  for (col = 0; col < 5; col++) {
+    bits = mFont5x7[(UINT8)Ch][col];
+    for (row = 0; row < 7; row++) {
+      if (bits & (1u << row)) {
+        FillColor (X + col * Scale, Y + row * Scale, Scale, Scale, R, G, B);
+      }
+    }
+  }
+}
+
+STATIC VOID DrawStr(UINTN X, UINTN Y, CONST CHAR8 *Str, UINTN Scale, UINT8 R, UINT8 G, UINT8 B)
+{
+  while (*Str != '\0') {
+    DrawChar (X, Y, *Str++, Scale, R, G, B);
+    X += 6 * Scale;
+  }
+}
+
 /* white over Bg, weighted by the asset's grey */
 STATIC VOID Draw(UINTN Id, UINTN X, UINTN Y, UINT8 Bg)
 {
@@ -123,11 +197,28 @@ STATIC VOID DrawFocus(UINTN F, BOOLEAN On)
   }
 }
 
+STATIC BOOLEAN mTouch = FALSE;
+STATIC UINT32  mDbgFwRev = 0;
+STATIC UINT8   mDbgChipId = 0;
+STATIC UINT32  mDbgStatus = 0;
+
 STATIC VOID DrawPage(UINTN Focus)
 {
   UINTN sx = mGop->Mode->Info->HorizontalResolution, sy = mGop->Mode->Info->VerticalResolution, t;
+  CHAR8 buf[80];
 
   Fill (0, 0, sx, sy, 0);
+
+  /* Touch diagnostic overlay at top of screen */
+  AsciiSPrint (buf, sizeof (buf), "TOUCH: ID=0x%02X ST=0x%X FW=0x%04X", (UINT32)mDbgChipId, mDbgStatus, (mDbgFwRev >> 8) & 0xFFFF);
+  if (mTouch) {
+    DrawStr (MARGIN_X, 60, buf, 3, 50, 255, 50);
+    DrawStr (MARGIN_X, 100, "TOUCH READY - TAP OPTION TO SELECT", 3, 50, 200, 255);
+  } else {
+    DrawStr (MARGIN_X, 60, buf, 3, 255, 60, 60);
+    DrawStr (MARGIN_X, 100, "TOUCH FAILED - USE VOL KEYS", 3, 255, 180, 0);
+  }
+
   Draw (ASSET_HEADER, MARGIN_X, HEADER_Y, 0);
   DrawFocus (FOCUS_BACK, Focus == FOCUS_BACK);
   for (t = 0; t < TILE_COUNT; t++) {
@@ -170,8 +261,6 @@ STATIC UINTN HitTest(UINTN X, UINTN Y)
 #define TS_RAW_Y             2400
 #define TS_DATA_LEN          (3 + 6 * 10)
 
-STATIC BOOLEAN mTouch;
-
 STATIC EFI_STATUS TsReg(UINT8 Reg, UINT8 *Buf, UINT32 Len)
 {
   EFI_STATUS s = I2cWrite (TS_ADDR, &Reg, 1, FALSE);
@@ -184,27 +273,47 @@ STATIC VOID TouchInit(VOID)
   EFI_STATUS s;
   UINT8 id = 0;
 
+  /* 1. I2C SDA=6, SCL=7 on WEST (func 1 = qup2) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 0, 2, FALSE));
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 0, 2, FALSE));
+
+  /* 2. IRQ pin 80 on WEST (input with pull-up) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_IRQ), TLMM_CTL (0, 3, 8, FALSE));
+
+  /* 3. Pull RESET LOW first (active low, GPIO 86 on WEST) */
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 0);
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET), TLMM_CTL (0, 3, 8, TRUE));
+
+  /* 4. Drive AVDD HIGH (power supply, GPIO 98 on SOUTH) */
   MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD) + 4, 2);
   MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
 
+  /* 5. Hold reset low 10 ms while AVDD settles */
+  gBS->Stall (10 * 1000);
+
+  /* 6. Release RESET (drive HIGH) */
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 2);
+
+  /* 7. Wait 200 ms for FocalTech internal MCU firmware boot */
+  gBS->Stall (200 * 1000);
+
+  /* 8. Open GENI I2C engine on SE2 */
   s = GeniOpen (&gSpesSe2);
+  mDbgFwRev = MmioRead32 (SPES_SE2_BASE + 0x68);
+
   if (!EFI_ERROR (s)) {
     s = TsReg (0xA3, &id, 1);
     if (EFI_ERROR (s)) {
-      /* not running: reset pulse (ts_reset_active), then give the firmware time to boot */
-      MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 0);
-      MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET), TLMM_CTL (0, 3, 8, TRUE));
-      gBS->Stall (20 * 1000);
-      MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 2);
-      gBS->Stall (250 * 1000);
+      /* Retry once after 50ms */
+      gBS->Stall (50 * 1000);
       s = TsReg (0xA3, &id, 1);
     }
   }
-  mTouch = !EFI_ERROR (s);
-  LOG ("winre: touch %r chip_id=%02x\n", s, id);
+
+  mDbgStatus = (UINT32)s;
+  mDbgChipId = id;
+  mTouch = (!EFI_ERROR (s) && id != 0);
+  LOG ("winre: touch %r chip_id=%02x fw_rev=%08x\n", s, id, mDbgFwRev);
 }
 
 /* TRUE + panel coordinates while a finger is down */
@@ -290,9 +399,12 @@ UINTN WinReMenu(UINTN TimeoutSec)
     }
 
     down = TouchPoll (&x, &y);
-    if (down && counting) {
-      counting = FALSE;
-      DrawCountdown (0);
+    if (down) {
+      FillColor (x > 15 ? x - 15 : 0, y > 15 ? y - 15 : 0, 30, 30, 0, 255, 0);
+      if (counting) {
+        counting = FALSE;
+        DrawCountdown (0);
+      }
     }
     hit  = down ? HitTest (x, y) : MAX_UINTN;
     if (down && pressed == MAX_UINTN && hit != MAX_UINTN) {
