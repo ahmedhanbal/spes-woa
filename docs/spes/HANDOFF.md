@@ -1,0 +1,108 @@
+# Windows 11 on ARM for Redmi Note 11 (spes) — handoff
+
+> This file lives in the `spes-woa` repo (`docs/spes/HANDOFF.md`). The repo is a copy of topaz-woa `display` (2026-10-04) with every file, directory and identifier renamed Topaz/tapas -> Spes/spes, plus the spes-specific work below. **Names say spes, hardware logic is still topaz** until ported (see README). Original topaz docs and logs are frozen unchanged in `docs/reference-topaz/`.
+
+Owner: Ahmed (rooted spes, ROM/kernel developer). Goal: boot Windows 11 ARM64 on **Redmi Note 11 (spes, SM6225 / "khaje")** by adapting the working **Redmi Note 12 4G (topaz/tapas)** port at `github.com/MakrSas/topaz-woa`.
+Date of this handoff: 2026-10-04. Nothing here has been run on hardware yet except the register reads and dumps listed as "measured".
+
+Legend: **[measured]** = read from Ahmed's phone. **[derived]** = reasoned from code/DT, not verified on hardware. **[unknown]** = open.
+
+---
+## 1. Repos and what's in them
+
+| Item | Where | Notes |
+|---|---|---|
+| topaz-woa (reference port) | `github.com/MakrSas/topaz-woa` | Branches: `main` (README snapshot, Oct 3), **`display` (newest, Oct 4, use as base)**, `gpuw-vsync` (Oct 4), `audio` (Oct 2, topaz sia8159 amp, not reusable on spes), `battery`, `usb-otg-host` (Oct 1, older). GitHub web pages are blocked for fetchers; `git clone` of github.com works from the sandbox. |
+| Mu-Silicium (UEFI) | `github.com/Project-Silicium/Mu-Silicium` | Already has `Platforms/Xiaomi/spesPkg` and `tapasPkg`. spesPkg has XHCI DXEs and PILDxe commented out. |
+| Ahmed's spes kernel | `github.com/ahmedhanbal/kernel_xiaomi_sm6225_spes`, branch `16.0-perf` | Max77729 drivers in `drivers/power/supply/maxim/` (Samsung-derived `max77729_charger.c`, `max77729_fuelgauge.c`). Register header: `include/linux/mfd/max77729-private.h`. |
+| Running kernel on phone | `4.19.325-hanbal-gforce-susNext` | ROM is Android 17 base, build `CP2A.260605.016`, slot `_a`, firmware `OS4.0.0.22.XPACNXM`. |
+
+topaz-woa `display` branch contains (what exists for topaz): Mu-Silicium build script `uefi/build_topaz_uefi.sh`, `uefi/mu_v4pack.sh` (boot header v4 repack; Xiaomi ABL ignores v1 images; has hardcoded `/home/makr/...` paths to edit), `uefi/patches/mu-memorymap-topaz.patch`, `uefi/TopazOtgDxe` (OTG boost + boot menu + WinRE entry; here: `uefi/SpesOtgDxe`), `drivers/` (touch, GPU stack, USB OTG, battery, buttons, CPU clocks, Wi-Fi, TopazRpm), `mesa-overlay`, `tools/topaz-boot.sh`, DSDT with GPU0 device. Windows 11 22621 reaches the desktop on topaz via `fastboot boot` of the UEFI image.
+
+## 2. Phone facts [measured, from dump `spes_dump_20261004_164641`]
+
+- SoC: `SM_DIVAR` family Snapdragon, machine/platform same as topaz (khaje); RAM 4 GB model (MemTotal 3,728,564 kB); UFS (`4804000.ufshc`).
+- DRAM banks from DT `/memory`: `0x40000000 +0x3dd00000`, `0x80000000 +0x40000000`, `0xc0000000 +0x80000000` (about 3.96 GiB; hole `0x7dd00000-0x7fffffff`).
+- Display: DSI video-mode panel, 1080x2400, 90/60 Hz. Cmdline has both `androidboot.lcmtype=dsi_panel_c3q_45_02_0c_fhdp_video_display` and `msm_drm.dsi_display0=qcom,mdss_dsi_panel_k7_38_0c_0b_fhdp_video:` (panel variants, to be understood). Continuous-splash framebuffer `0x5C000000` size `0xF00000` (same base as topaz).
+- Same SoC-level peripheral addresses as topaz: TLMM, GCC, DWC3 `ssusb@4e00000`, MDSS `5e00000`, kgsl `5900000`, QUP I2C `4a84000` (SE1) and `4a88000` (SE2), SPI `4a80000`, debug UART `4a90000`, SPMI/pm6125.
+- debugfs is NOT available on this kernel (no memblock/pinctrl/clk dumps). DT and `/proc/iomem` were captured instead.
+
+## 3. Memory map (the key porting fix)
+
+Upstream `spesPkg` puts the DXE heap at `0x60000000`. On this firmware `0x60000000` is `removed_region` (TZ apps, no-map, size `0x3900000`), so upstream spes would put its heap inside a reserved region. Same cause as topaz.
+
+DT `/reserved-memory` [measured], no-map unless noted:
+`hyp 0x45700000+0x600000`, `xbl_aop 0x45e00000+0x140000`, `sec_apps 0x45fff000+0x1000`, `smem 0x46000000+0x200000`, `cdsp_sec 0x46200000+0x1e00000`, `modem 0x4ab00000+0x6900000`, `pil_video 0x51400000+0x500000`, `wlan_msa 0x51900000+0x100000`, `cdsp 0x51a00000+0x1e00000`, `pil_adsp 0x53800000+0x2e00000`, `ipa_fw 0x56600000+0x10000`, `ipa_gsi 0x56610000+0x5000`, `gpu 0x56615000+0x2000` (the last seven are contiguous from `0x4ab00000` to `0x56617000`), `cont_splash 0x5c000000+0xf00000` (yes, not no-map), `dfps 0x5cf00000+0x100000`, ramoops `0x5d000000+0x400000`, **`removed_region 0x60000000+0x3900000`**.
+
+Patch `uefi/patches/mu-memorymap-spes.patch` (applies cleanly to upstream Mu-Silicium; overlap-checked; NOT built or booted) changes `spesPkg/Library/MemoryMapLib/MemoryMapLib.c`:
+- adds `XBL AOP 0x45E00000/0x140000`, `SecApps 0x45FFF000/0x1000`, `CDSP Secure 0x46200000/0x1E00000`
+- `PIL Reserved 0x4AB00000`, size `0xA400000` -> `0xBB17000`
+- adds `Removed/TZ Apps 0x60000000/0x3900000`
+- moves `DXE Heap` from `0x60000000/0x3C00000` to `0x63900000/0x4500000` (topaz/tapas use the same heap address)
+- unchanged upstream entries: HYP `0x45700000`, SMEM, `DBI 0x56700000`, `Sched 0x57100000`, Display `0x5C000000/0x1000000`, `LASTLOG 0x5D000000`, `FV 0x5F800000`, `ABOOT FV 0x5FA00000`, `UEFI FD 0x5FC00000`, `SEC Heap 0x5FF00000`.
+- Do NOT apply topaz's `mu-memorymap-topaz.patch` to spes unchanged. Fallback if early hang: topaz reserved a wider `0x45D00000/0x300000` block for AOP+SecApps.
+Valid only for firmware like `CP2A.260605.016`; a different ROM may move regions.
+
+## 4. topaz vs spes hardware
+
+| Block | topaz | spes |
+|---|---|---|
+| Touch | FocalTech FT5452 @0x38 on QUP SE2 `0x4A88000`, IRQ GPIO80, RST GPIO86, AVDD GPIO36 | same chip/bus/address; IRQ GPIO80 (`fts_ts` in `/proc/interrupts` [measured]), RST 86; **AVDD GPIO98 [measured from DT]**; display coords 1080x2400 (topaz raw range was 1349x2999). The DT `interrupts` property says 0x59 but the live IRQ is GPIO80; trust `/proc/interrupts`. |
+| Charger / PD | bq25890-clone @0x6A + rt1711h @0x4E + fsa4480 @0x42 + ln8000 charge pump @0x51 + sm5602 gauge @0x71 | **MAX77729** (PMIC @0x66; charger @**0x69** [measured]; fuel gauge 0x36; USB-C/MUIC 0x25; LED/haptic 0x62) + **sc8551** charge pump @0x65, all on i2c-0 = QUP SE1 `0x4A84000` |
+| Amps | sia8159 | aw87xxx at 0x58 and 0x5b |
+| Same silicon | Adreno 610, CPU clocks, UFS, MDSS, DWC3, Wi-Fi (SoC-level addresses) | likely carries over [derived] |
+
+## 5. MAX77729 charger (the main new work)
+
+I2C: bus 0 (`4a84000.i2c`), 7-bit address **0x69** [measured: reading reg 0xB7 returned a valid value]. Register map from Ahmed's driver header:
+`0xB0 INT`, `0xB1 INT_MASK`, `0xB2 INT_OK`, `0xB3 DETAILS_00`, `0xB4 DETAILS_01`, `0xB5 DETAILS_02`, `0xB6 (reads 0xFF, unimplemented)`, `0xB7 CNFG_00`, `0xB8 CNFG_01`, `0xB9 CNFG_02`, `0xBA CNFG_03`, `0xBB CNFG_04`, `0xBD CNFG_06` (WDTCLR = watchdog kick).
+Bits used: CNFG_00 MODE[3:0] (0x5 = buck+charger, **0xA = boost + OTG, buck off**), WDTEN = bit 4. CNFG_02 OTG_ILIM bits 7:6 (3 = 1.5 A). INT_OK: bit7 AICL_OK, bit6 CHGIN_OK, bit5 WCIN_OK, bit4 CHG_OK. DETAILS_00: CHGIN_DTLS bits 6:5 (0 = invalid below UVLO, 1 = below BAT+, 2 = above OVLO, **3 = valid**). DETAILS_01: CHG_DTLS bits 3:0 (**0xB = watchdog expired**), BAT_DTLS bits 6:4.
+Linux driver's OTG-on order: all off (mode 0 / UNO path via mode 4 with >=1 ms), set limit, then mode 0xA.
+
+Two snapshots [measured], regs B0..BB:
+
+| | B0 | B1 | B2 | B3 | B4 | B5 | B6 | B7 | B8 | B9 | BA | BB |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| charger plugged | C0 | FA | DF | E0 | 31 | 00 | FF | **15** | F8 | DE | 82 | 1F |
+| on battery | C0 | FA | 9F | 80 | 78 | 00 | FF | **05** | F8 | C0 | 87 | 1F |
+
+Decode: plugged -> `CHGIN_OK=1`, `CHGIN_DTLS=3`, MODE=5, **WDTEN=1** (Android enables the watchdog only while charging). On battery -> `CHGIN_OK=0` (B2 bit 6 cleared), `CHGIN_DTLS=0`, MODE=5, WDTEN=0, `CHG_DTLS=8` (charger idle with no input; value not defined in the Linux driver, unverified), `BAT_DTLS=7` (not defined in the driver either, ignore). `CNFG_02` already has OTG_ILIM=3 (1.5 A) in both. Boost should run with CHGIN invalid (on battery); topaz's bq refused boost with external VBUS present, expect the same here [derived].
+
+## 6. In-tree max77729 OTG change [derived, untested on hardware]
+
+Already applied in `uefi/SpesOtgDxe/SpesOtgDxe.c` and `.inf` (the new helper passes a stub compile; the full EDK2 build was not run). Behind `#ifdef SPES_CHG_MAX77729`, enabled via `[BuildOptions]` in `SpesOtgDxe.inf`. Original topaz behaviour (bq25890/rt1711h) remains in the `#else` branches:
+- `MaxOtgSet(On)`: write `0xB7=0x00` (all off, WDTEN=0), wait 2 ms, `0xB9 |= 0xC0`, write `0xB7=0x0A`.
+- On entry it dumps `0xB0..0xBB`, enables OTG, waits 100 ms, logs `cnfg00` (want 0x0A), `dtls00`, `int_ok`, `dtls01`.
+- The power-off menu path drops OTG (`MaxOtgSet(FALSE)`) before `SYSTEM_OFF` so the PMIC doesn't see VBUS and power back on.
+- The bq25890/rt1711h dumps and writes are skipped (those addresses don't exist on spes).
+- Untouched: the QUP SE1 I2C setup on GPIO4/5 (SoC-level pin muxing, expected the same on spes) and the DWC3 host path.
+
+## 7. Open questions / unknowns
+
+1. **USB-C CC / role.** On spes the Type-C controller is the MAX77729's own MCU (0x25, opcode interface), not an rt1711h. A hub only powers up if CC presents a host. State left by ABL is unknown. May need MCU opcodes or DRP handling; read Ahmed's `max77729_usbc` code in the kernel tree.
+2. **D+/D- mux.** Topaz drives GPIO66 as a USB switch. spes equivalent not found yet (look in DT for `usb_switch`/`fsa` style nodes; fsa4480 is not listed on spes i2c-0).
+3. **Fuel gauge / battery reporting in Windows.** `TopazBattery` is built for sm5602 (@0x71) and rt1711h; spes needs a max77729 gauge (0x36) and charger (0x69) variant. Largest rewrite.
+4. **sc8551 charge pump** (0x65) replaces ln8000 for fast charge; not needed for first boot.
+5. **Panel variant** (c3q vs k7 strings in cmdline) and whether the continuous-splash framebuffer survives into UEFI without panel init (topaz does this).
+6. **ACPI/DSDT.** Android has no ACPI. Build/patch the spes DSDT from `dt/dt_text.txt`, `hw/bus_platform.txt`, i2c lists. Check upstream `Silicium-ACPI` for an existing spes DSDT first. Touch node needs AVDD GPIO98.
+7. **Wi-Fi/modem/audio** untouched; modem (PIL) DXE is commented out upstream on spes.
+
+## 8. Suggested order
+
+1. Build Mu-Silicium UEFI for `spesPkg` with `mu-memorymap-spes.patch` only (XHCI/PIL still off): goal = UEFI menu on the panel, via `fastboot boot` of the v4-repacked image (`mu_v4pack.sh`, fix paths). Have a way to read logs (ramoops at `0x5d000000`, serial on `0x4a90000`).
+2. Use `SpesOtgDxe` (in-tree; max77729 variant is on by default); test on battery with an OTG hub; read the `max77729` log lines (want `cnfg00=0a`).
+3. Re-enable XHCI DXEs; check hub/keyboard enumeration. Port the touch DXE (AVDD GPIO98, 1080x2400).
+4. Boot Windows install/WinRE following topaz-woa docs (`WINDOWS_USB_AND_INSTALL.md`, slot-warning doc); then GPU, then battery.
+5. Back up `modemst1/modemst2/fsg/persist` and the partition table first (`spes_dump.sh --backup`) before changing any partitions.
+
+## 9. Tools and files
+
+- `spes_dump.sh` (POSIX sh, root): `su -c sh /sdcard/Download/spes_dump.sh [--fw] [--backup] [--all]`. Collects DT, iomem, partitions, buses, power/display/touch info, redacted dmesg. Known issue: `dt/dt_text.txt` shows string properties as hex under toybox. The `--backup` tarball contains IMEI/calibration: keep private.
+- I2C probing: `i2ctransfer -f -y 0 w1@0x69 0xB7 r1` (bus 0, addr 0x69, reg 0xB7). `-f` forces access to a driver-bound address, so avoid writes from Android while its driver runs.
+- Repo paths: dump script `tools/android/spes_dump.sh`; captured data `docs/spes/hw-snapshots/`; Linux max77729 reference code `reference/max77729-linux/`; memory-map patch `uefi/patches/mu-memorymap-spes.patch`; Mu patch for the OTG DXE `uefi/patches/mu-spesotg.diff` (both dry-run applied to upstream Mu-Silicium `spesPkg`).
+
+## 10. Caveats
+
+- The uploaded dump tarball contains the device serial number and CPUID in `sys/cmdline.txt` (the first script version didn't redact it). Fixed in the current `spes_dump.sh`; don't re-share that tarball unredacted.
+- Everything in sections 3 and 6 is unbuilt and unflashed. Treat the first flash as an experiment: use `fastboot boot` (RAM only), never write partitions until UEFI boots reliably.
+- Facts in the topaz-woa and Mu-Silicium repos were read from the clones on 2026-10-04; they change frequently, so re-check the `display` branch before starting.

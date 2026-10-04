@@ -1,0 +1,54 @@
+dump: spes_dump_20261004_164641   slot: _a
+device: spes / 2201117TG   rom: CP2A.260605.016
+kernel: 4.19.325-hanbal-gforce-susNext
+family: Snapdragon
+machine: KHAJE
+revision: 1.0
+soc_id: 518
+MemTotal:        3728564 kB
+--- cmdline hints (panel / bootdevice / hw version)
+androidboot.bootdevice=4804000.ufshc
+androidboot.baseband=msm
+androidboot.lcmtype=dsi_panel_c3q_45_02_0c_fhdp_video_display
+msm_drm.dsi_display0=qcom,mdss_dsi_panel_k7_38_0c_0b_fhdp_video:
+panel_info=1
+androidboot.slot_suffix=_a
+androidboot.hwc=Global
+androidboot.hwversion=1.29.0
+--- System RAM / reserved from iomem
+40000000-456fffff : System RAM
+  40080000-4229ffff : Kernel code
+  422a0000-4264ffff : reserved
+  42650000-43012fff : Kernel data
+  43866000-438c8fff : reserved
+  43a67000-456fefff : reserved
+45d00000-45dfffff : System RAM
+45f40000-45ffefff : System RAM
+48000000-4aafffff : System RAM
+56617000-5fffffff : System RAM
+  5c000000-5d3fffff : reserved
+63900000-7dcfffff : System RAM
+80000000-13fffffff : System RAM
+  f3c00000-ffbfffff : reserved
+  13b400000-13bbfffff : reserved
+  13bdc9000-13fbfffff : reserved
+  13fcff000-13fcfffff : reserved
+  13fd00000-13fdc7fff : reserved
+  13fdca000-13fdcafff : reserved
+  13fdcb000-13fdcdfff : reserved
+  13fdce000-13fffffff : reserved
+--- i2c devices
+0-0025 | name=dummy | of_node= | driver=dummy
+0-0028 | name=wl2866d-i2c | of_node=/soc/i2c@4a84000/wl2866d@28 | driver=ovti,wl2866d-i2c
+0-0036 | name=dummy | of_node= | driver=dummy
+0-0058 | name=aw87xxx_pa | of_node=/soc/i2c@4a84000/aw87xxx_pa_58@58 | driver=aw87xxx_pa
+0-005b | name=aw87xxx_pa | of_node=/soc/i2c@4a84000/aw87xxx_pa_5B@5B | driver=aw87xxx_pa
+0-0062 | name=dummy | of_node= | driver=dummy
+0-0064 | name=aw2016_led | of_node=/soc/i2c@4a84000/awinic@64 | driver=
+0-0065 | name=sc8551-standalone | of_node=/soc/i2c@4a84000/sc8551-charger@65 | driver=sc8551-charger
+0-0066 | name=max77729 | of_node=/soc/i2c@4a84000/max77729@66 | driver=max77729
+0-0069 | name=dummy | of_node= | driver=dummy
+1-0038 | name=fts | of_node=/soc/i2c@4a88000/touchscreen | driver=fts_ts
+i2c-0 | name=Geni-I2C | of_node=/soc/i2c@4a84000 | driver=
+i2c-1 | name=Geni-I2C | of_node=/soc/i2c@4a88000 | driver=
+--- debugfs available: NO  dt available: yes

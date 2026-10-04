@@ -1,0 +1,21 @@
+40000000-456fffff : System RAM
+  40080000-4229ffff : Kernel code
+  422a0000-4264ffff : reserved
+  42650000-43012fff : Kernel data
+  43866000-438c8fff : reserved
+  43a67000-456fefff : reserved
+45d00000-45dfffff : System RAM
+45f40000-45ffefff : System RAM
+48000000-4aafffff : System RAM
+56617000-5fffffff : System RAM
+  5c000000-5d3fffff : reserved
+63900000-7dcfffff : System RAM
+80000000-13fffffff : System RAM
+  f3c00000-ffbfffff : reserved
+  13b400000-13bbfffff : reserved
+  13bdc9000-13fbfffff : reserved
+  13fcff000-13fcfffff : reserved
+  13fd00000-13fdc7fff : reserved
+  13fdca000-13fdcafff : reserved
+  13fdcb000-13fdcdfff : reserved
+  13fdce000-13fffffff : reserved

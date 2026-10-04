@@ -1,0 +1,91 @@
+# /memory* nodes
+memory: reg=0000000040000000000000003dd0000000000000c0000000000000008000000000000000800000000000000040000000
+    base=0x0000000040000000 size=0x000000003dd00000
+    base=0x00000000c0000000 size=0x0000000080000000
+    base=0x0000000080000000 size=0x0000000040000000
+
+# /reserved-memory (node name carries the unit address; no-map/reusable shown as flags)
+adsp_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000000800000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+cdsp_regions@51a00000  [ no-map ]  compatible=removed-dma-pool 
+  reg=0000000051a000000000000001e00000
+    base=0x0000000051a00000 size=0x0000000001e00000
+cdsp_sec_regions@46200000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000462000000000000001e00000
+    base=0x0000000046200000 size=0x0000000001e00000
+dump.sh: line 137: /sys/firmware/devicetree/base/reserved-memory/cont_splash_region@5c000000//compatible: No such file or directory
+cont_splash_region@5c000000  [ ]  compatible=
+  reg=000000005c0000000000000000f00000
+    base=0x000000005c000000 size=0x0000000000f00000
+dump.sh: line 137: /sys/firmware/devicetree/base/reserved-memory/dfps_data_region@5cf00000//compatible: No such file or directory
+dfps_data_region@5cf00000  [ ]  compatible=
+  reg=000000005cf000000000000000100000
+    base=0x000000005cf00000 size=0x0000000000100000
+dump.sh: line 137: /sys/firmware/devicetree/base/reserved-memory/disp_rdump_region@5c000000//compatible: No such file or directory
+disp_rdump_region@5c000000  [ ]  compatible=
+  reg=000000005c0000000000000000f00000
+    base=0x000000005c000000 size=0x0000000000f00000
+gpu_region@56615000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000566150000000000000002000
+    base=0x0000000056615000 size=0x0000000000002000
+hyp_region@45700000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000457000000000000000600000
+    base=0x0000000045700000 size=0x0000000000600000
+ipa_fw_region@56600000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000566000000000000000010000
+    base=0x0000000056600000 size=0x0000000000010000
+ipa_gsi_region@56610000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000566100000000000000005000
+    base=0x0000000056610000 size=0x0000000000005000
+linux,cma  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000002000000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+mem_dump_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000000800000
+  alloc-ranges=000000000000000000000000ffffffff
+modem_region@4ab00000  [ no-map ]  compatible=removed-dma-pool 
+  reg=000000004ab000000000000006900000
+    base=0x000000004ab00000 size=0x0000000006900000
+pil_adsp_region@53800000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000538000000000000002e00000
+    base=0x0000000053800000 size=0x0000000002e00000
+pil_video_region@51400000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000514000000000000000500000
+    base=0x0000000051400000 size=0x0000000000500000
+qseecom_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000001400000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+qseecom_ta_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000001000000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+ramoops@5D000000  [ ]  compatible=ramoops 
+  reg=000000005d0000000000000000400000
+    base=0x000000005d000000 size=0x0000000000400000
+removed_region@60000000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000600000000000000003900000
+    base=0x0000000060000000 size=0x0000000003900000
+sec_apps_region@45fff000  [ no-map ]  compatible=removed-dma-pool 
+  reg=0000000045fff0000000000000001000
+    base=0x0000000045fff000 size=0x0000000000001000
+secure_display_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000005c00000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+smem_region@46000000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000460000000000000000200000
+    base=0x0000000046000000 size=0x0000000000200000
+user_contig_region  [ reusable ]  compatible=shared-dma-pool 
+  size(dynamic)=0000000001000000
+  alloc-ranges=000000000000000000000000ffffffff
+  alignment=0000000000400000
+wlan_msa_region@51900000  [ no-map ]  compatible=removed-dma-pool 
+  reg=00000000519000000000000000100000
+    base=0x0000000051900000 size=0x0000000000100000
+xbl_aop_region@45e00000  [ no-map ]  compatible=removed-dma-pool 
+  reg=0000000045e000000000000000140000
+    base=0x0000000045e00000 size=0x0000000000140000

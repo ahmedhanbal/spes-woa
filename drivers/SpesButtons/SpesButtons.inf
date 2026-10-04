@@ -1,0 +1,63 @@
+;
+; SpesButtons.inf - Power and Vol- keys of Redmi Note 12 4G (spes/spes, SM6225)
+; Root-enumerated KMDF source driver, exposes HID power button and volume keys through VHF.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesButtons.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesButtons.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesButtons_Device, Root\SpesButtons
+
+[SpesButtons_Device.NT]
+CopyFiles = SpesButtons_CopyFiles
+
+[SpesButtons_CopyFiles]
+SpesButtons.sys
+
+[SpesButtons_Device.NT.HW]
+AddReg = SpesButtons_HwAddReg
+
+[SpesButtons_HwAddReg]
+HKR,,"LowerFilters",0x00010000,"vhf"
+
+[SpesButtons_Device.NT.Services]
+AddService = SpesButtons, 0x00000002, SpesButtons_Service
+
+[SpesButtons_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesButtons.sys
+
+[SpesButtons_Device.NT.Wdf]
+KmdfService = SpesButtons, SpesButtons_WdfSection
+
+[SpesButtons_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesButtons Installation Disk"
+DeviceDesc       = "Power and Volume Buttons (Redmi Note 12 4G)"
+ServiceName      = "SpesButtons"

@@ -1,0 +1,22 @@
+diff --git a/Platforms/Xiaomi/spesPkg/Include/DXE.inc b/Platforms/Xiaomi/spesPkg/Include/DXE.inc
+index ba35b43..de01faf 100644
+--- a/Platforms/Xiaomi/spesPkg/Include/DXE.inc
++++ b/Platforms/Xiaomi/spesPkg/Include/DXE.inc
+@@ -81,6 +81,7 @@
+   INF Binaries/spes/QcomPkg/Drivers/UsbMsdDxe/UsbMsdDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/UsbDeviceDxe/UsbDeviceDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/UsbConfigDxe/UsbConfigDxe.inf
++  INF spesPkg/Drivers/SpesOtgDxe/SpesOtgDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/HashDxe/HashDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/CipherDxe/CipherDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/MacDxe/MacDxe.inf
+diff --git a/Platforms/Xiaomi/spesPkg/spes.dsc b/Platforms/Xiaomi/spesPkg/spes.dsc
+index c8ee5d7..b3f0ca1 100644
+--- a/Platforms/Xiaomi/spesPkg/spes.dsc
++++ b/Platforms/Xiaomi/spesPkg/spes.dsc
+@@ -82,3 +82,5 @@
+   # ACPI Tables
+   #
+   spes/AcpiTables.inf
++
++  spesPkg/Drivers/SpesOtgDxe/SpesOtgDxe.inf

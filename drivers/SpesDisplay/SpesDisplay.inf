@@ -1,0 +1,62 @@
+;
+; SpesDisplay.inf - display-only WDDM driver for Redmi Note 12 4G (spes) on the UEFI
+; framebuffer (0x5C000000, 1080x2400). Based on the Microsoft KMDOD sample (MS-PL).
+; Root-enumerated; takes the POST framebuffer over from BasicDisplay through
+; DxgkCbAcquirePostDisplayOwnership (if that fails the driver does not start and
+; BasicDisplay keeps the screen).
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesDisplay.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesDisplay.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesDisplay_Inst, Root\SpesDisplay
+
+[SpesDisplay_Inst]
+FeatureScore = F9
+CopyFiles = SpesDisplay_Files
+
+[SpesDisplay_Files]
+SpesDisplay.sys
+
+[SpesDisplay_Inst.Services]
+AddService = SpesDisplay, 0x00000002, SpesDisplay_Service, SpesDisplay_EventLog
+
+[SpesDisplay_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 0               ; SERVICE_ERROR_IGNORE
+ServiceBinary = %12%\SpesDisplay.sys
+
+[SpesDisplay_EventLog]
+AddReg = SpesDisplay_EventLog_AddReg
+
+[SpesDisplay_EventLog_AddReg]
+HKR,,EventMessageFile,0x00020000,"%%SystemRoot%%\System32\IoLogMsg.dll"
+HKR,,TypesSupported,0x00010001,7
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesDisplay Installation Disk"
+DeviceDesc       = "Redmi Note 12 Display (spes)"
+ServiceName      = "SpesDisplay"

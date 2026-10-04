@@ -1,0 +1,143 @@
+name: Build drivers
+
+on:
+  push:
+    paths:
+      - "drivers/**"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build drivers (ARM64 Release)
+        run: |
+          msbuild drivers\SpesTouch\SpesTouch.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesTouch build failed" }
+          msbuild drivers\SpesBattery\SpesBattery.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesBattery build failed" }
+          msbuild drivers\SpesDisplay\SpesDisplay.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesDisplay build failed" }
+          msbuild drivers\SpesButtons\SpesButtons.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesButtons build failed" }
+          msbuild drivers\SpesModem\SpesModem.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesModem build failed" }
+          msbuild drivers\SpesWifi\SpesWifi.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesWifi build failed" }
+          msbuild drivers\SpesCpu\SpesCpu.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesCpu build failed" }
+          msbuild drivers\SpesRpm\SpesRpm.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesRpm build failed" }
+          msbuild drivers\SpesBacklight\SpesBacklight.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesBacklight build failed" }
+          msbuild drivers\SpesGpu\SpesGpu.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesGpu build failed" }
+          msbuild drivers\SpesGpuW\SpesGpuW.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesGpuW build failed" }
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - name: Build tgputest (user-mode SpesGpuW check)
+        shell: pwsh
+        run: |
+          $inc = "C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0"
+          New-Item -ItemType Directory -Force out\tgputest | Out-Null
+          cl /nologo /O2 /W3 /I "$inc\km" tools\gputest\tgputest.c /Fe:out\tgputest\tgputest.exe gdi32.lib
+          if ($LASTEXITCODE) { throw "tgputest build failed" }
+          cl /nologo /O2 /W3 /EHsc tools\gputest\d3dtest.cpp /Fe:out\tgputest\d3dtest.exe d3d11.lib dxgi.lib d3dcompiler.lib
+          if ($LASTEXITCODE) { throw "d3dtest build failed" }
+
+      - name: Package, catalog and test-sign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kits = "C:\Program Files (x86)\Windows Kits\10"
+          $ver  = "10.0.26100.0"
+          $bin  = "$kits\bin\$ver"
+          $inf2cat = Get-ChildItem "$kits\bin" -Recurse -Filter Inf2Cat.exe | Select-Object -First 1
+          $devcon = Get-ChildItem "$kits\Tools" -Recurse -Filter devcon.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "arm64" } | Select-Object -First 1
+          # Windows on the phone boots with its clock at 2022: keep the cert valid from 2015
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=spes-woa test signing" -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date "2015-01-01") -NotAfter (Get-Date "2045-01-01")
+
+          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW")) {
+            $out = "out\$name"
+            New-Item -ItemType Directory -Force $out | Out-Null
+            Copy-Item "drivers\$name\ARM64\Release\$name.sys" $out
+            Copy-Item "drivers\$name\$name.inf" $out
+
+            & "$bin\x64\stampinf.exe" -f "$out\$name.inf" -d "*" -a "arm64" -v "0.1.${{ github.run_number }}.0" -k "1.15"
+            if ($LASTEXITCODE) { throw "stampinf $name failed" }
+            & $inf2cat.FullName /driver:"$((Resolve-Path $out).Path)" /os:10_NI_ARM64 /uselocaltime
+            if ($LASTEXITCODE) { throw "inf2cat $name failed" }
+
+            Export-Certificate -Cert $cert -FilePath "$out\spes-woa-test.cer" | Out-Null
+            & "$bin\x64\signtool.exe" sign /fd sha256 /sha1 $cert.Thumbprint /s My "$out\$name.sys" "$out\$name.cat"
+            if ($LASTEXITCODE) { throw "signtool $name failed" }
+
+            if ($devcon) { Copy-Item $devcon.FullName $out } else { Write-Warning "devcon arm64 not found" }
+            Get-ChildItem $out | Select-Object Name, Length | Format-Table -AutoSize
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesTouch-arm64
+          path: out/SpesTouch
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesBattery-arm64
+          path: out/SpesBattery
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesDisplay-arm64
+          path: out/SpesDisplay
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesButtons-arm64
+          path: out/SpesButtons
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesModem-arm64
+          path: out/SpesModem
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesWifi-arm64
+          path: out/SpesWifi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesCpu-arm64
+          path: out/SpesCpu
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesRpm-arm64
+          path: out/SpesRpm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesBacklight-arm64
+          path: out/SpesBacklight
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesGpu-arm64
+          path: out/SpesGpu
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesGpuW-arm64
+          path: |
+            out/SpesGpuW
+            out/tgputest

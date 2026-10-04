@@ -1,0 +1,28 @@
+diff --git a/Platforms/Xiaomi/spesPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Xiaomi/spesPkg/Library/MemoryMapLib/MemoryMapLib.c
+index 932bfd0..d64e600 100644
+--- a/Platforms/Xiaomi/spesPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/Xiaomi/spesPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -8,7 +8,14 @@ gMemoryDescriptor[] = {
+   // DDR Regions
+   {"HYP",                   0x45700000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"SMEM",                  0x46000000, 0x00200000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"PIL Reserved",          0x4AB00000, 0x0A400000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  // spes (CP2A.260605.016 firmware): carve-outs taken from the live DT /reserved-memory
++  {"XBL AOP",               0x45E00000, 0x00140000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  {"SecApps",               0x45FFF000, 0x00001000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  {"CDSP Secure",           0x46200000, 0x01E00000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  // modem 4ab00000 + video 51400000 + wlan_msa 51900000 + cdsp 51a00000 + adsp 53800000 + ipa_fw/gsi 56600000 + gpu 56615000, contiguous to 0x56617000
++  {"PIL Reserved",          0x4AB00000, 0x0BB17000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  {"Removed/TZ Apps",       0x60000000, 0x03900000, AddMem, MEM_RES, WRITE_COMBINEABLE,   Reserv, UNCACHED_UNBUFFERED_XN},
++  {"DXE Heap",              0x63900000, 0x04500000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+   {"DBI Dump",              0x56700000, 0x00A00000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
+   {"Sched Heap",            0x57100000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"Display Reserved",      0x5C000000, 0x01000000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+@@ -21,7 +28,6 @@ gMemoryDescriptor[] = {
+   {"UEFI Stack",            0x5FF90000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"Log Buffer",            0x5FFF7000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+   {"Info Blk",              0x5FFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+-  {"DXE Heap",              0x60000000, 0x03C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+ 
+   // Other Memory Regions
+   {"RPM_SS_MSG_RAM",        0x045F0000, 0x00007000, NoHob,  MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},

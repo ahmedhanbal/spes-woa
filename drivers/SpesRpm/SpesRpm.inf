@@ -1,0 +1,57 @@
+;
+; SpesRpm.inf - RPM requests (GLINK over RPM MSG RAM) of Redmi Note 12 4G (spes/spes, SM6225)
+; Root-enumerated KMDF driver: talks to the RPM (clock and regulator votes).
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesRpm.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesRpm.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesRpm_Device, Root\SpesRpm
+
+[SpesRpm_Device.NT]
+CopyFiles = SpesRpm_CopyFiles
+
+[SpesRpm_CopyFiles]
+SpesRpm.sys
+
+[SpesRpm_Device.NT.Services]
+AddService = SpesRpm, 0x00000002, SpesRpm_Service
+
+[SpesRpm_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesRpm.sys
+
+[SpesRpm_Device.NT.Wdf]
+KmdfService = SpesRpm, SpesRpm_WdfSection
+
+[SpesRpm_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesRpm Installation Disk"
+DeviceDesc       = "RPM Requests (Redmi Note 12 4G)"
+ServiceName      = "SpesRpm"

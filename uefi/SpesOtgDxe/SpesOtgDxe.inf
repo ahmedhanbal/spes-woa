@@ -1,0 +1,55 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = SpesOtgDxe
+  FILE_GUID                      = 5E2A1C7B-3F4D-4E8A-9B61-7A0C2D6E9F13
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SpesOtgEntry
+
+[Sources]
+  SpesOtgDxe.c
+  AbSlot.c
+  AbSlot.h
+  SpesOtg.h
+  WinRe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MsGraphicsPkg/MsGraphicsPkg.dec
+  QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  IoLib
+  TimerLib
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  UefiLib
+  PrintLib
+  MemoryAllocationLib
+  DxeServicesTableLib
+  CacheMaintenanceLib
+  DxeServicesLib
+  BmpSupportLib
+  BootGraphicsLib
+
+[Protocols]
+  gEfiGraphicsOutputProtocolGuid
+  gQcomPmicPonProtocolGuid
+  gEfiBlockIoProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEfiPartitionInfoProtocolGuid
+
+[Guids]
+  gEfiFileInfoGuid
+  gEfiAcpi20TableGuid
+
+[BuildOptions]
+  GCC:*_*_*_CC_FLAGS = -DSPES_CHG_MAX77729
+
+[Depex]
+  TRUE

@@ -1,0 +1,57 @@
+;
+; SpesCpu.inf - CPU frequency (cpufreq-hw) of Redmi Note 12 4G (spes/spes, SM6225)
+; Root-enumerated KMDF driver: logs and sets the CPU frequency level of both clusters.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesCpu.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesCpu.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesCpu_Device, Root\SpesCpu
+
+[SpesCpu_Device.NT]
+CopyFiles = SpesCpu_CopyFiles
+
+[SpesCpu_CopyFiles]
+SpesCpu.sys
+
+[SpesCpu_Device.NT.Services]
+AddService = SpesCpu, 0x00000002, SpesCpu_Service
+
+[SpesCpu_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesCpu.sys
+
+[SpesCpu_Device.NT.Wdf]
+KmdfService = SpesCpu, SpesCpu_WdfSection
+
+[SpesCpu_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesCpu Installation Disk"
+DeviceDesc       = "CPU Frequency Control (Redmi Note 12 4G)"
+ServiceName      = "SpesCpu"

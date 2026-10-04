@@ -1,0 +1,57 @@
+;
+; SpesGpu.inf - Adreno 610 bring-up (G1) on Redmi Note 12 4G (spes/spes, SM6225)
+; Root-enumerated KMDF test driver: GPU clocks, power domains, microcode, ring buffer.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesGpu.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesGpu.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesGpu_Device, Root\SpesGpu
+
+[SpesGpu_Device.NT]
+CopyFiles = SpesGpu_CopyFiles
+
+[SpesGpu_CopyFiles]
+SpesGpu.sys
+
+[SpesGpu_Device.NT.Services]
+AddService = SpesGpu, 0x00000002, SpesGpu_Service
+
+[SpesGpu_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesGpu.sys
+
+[SpesGpu_Device.NT.Wdf]
+KmdfService = SpesGpu, SpesGpu_WdfSection
+
+[SpesGpu_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesGpu Installation Disk"
+DeviceDesc       = "Adreno 610 bring-up (Redmi Note 12 4G)"
+ServiceName      = "SpesGpu"
