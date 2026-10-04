@@ -288,14 +288,14 @@ STATIC VOID TouchInit(VOID)
   MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD) + 4, 2);
   MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
 
-  /* 5. Hold reset low 10 ms while AVDD settles */
-  gBS->Stall (10 * 1000);
+  /* 5. Hold reset low 30 ms while AVDD settles */
+  gBS->Stall (30 * 1000);
 
   /* 6. Release RESET (drive HIGH) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 2);
 
-  /* 7. Wait 200 ms for FocalTech internal MCU firmware boot */
-  gBS->Stall (200 * 1000);
+  /* 7. Wait 300 ms for FocalTech internal MCU firmware boot */
+  gBS->Stall (300 * 1000);
 
   /* 8. Open GENI I2C engine on SE2 */
   s = GeniOpen (&gSpesSe2);
