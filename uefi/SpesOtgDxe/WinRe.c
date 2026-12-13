@@ -411,8 +411,8 @@ STATIC BOOLEAN TouchPoll(UINTN *X, UINTN *Y)
 }
 
 /*
- * Type-C state under the touch line; redrawn only when it changes. FALSE = hold the countdown: a PC is
- * attached (its cable still has to be swapped for the OTG adapter) or a USB device is not a disk yet.
+ * Type-C state under the touch line; redrawn only when it changes. FALSE = hold the countdown: there is no
+ * USB disk, so starting by itself would only cut a USB test short. The tiles still work.
  */
 STATIC BOOLEAN DrawUsb(BOOLEAN Force)
 {
@@ -428,7 +428,7 @@ STATIC BOOLEAN DrawUsb(BOOLEAN Force)
   UINTN  disks = DiagUsbDisks ();
   CHAR8  buf[96];
 
-  ready = !(cc == TYPEC_SINK || (cc == TYPEC_SOURCE && disks == 0));
+  ready = disks != 0;                                   /* spes: start by itself only from a USB disk */
   p1 = DiagUsbPorts (&p2);
   if (!Force && cc == lastCc && disks == lastDisks && p1 == lastP1 && p2 == lastP2) {
     return ready;

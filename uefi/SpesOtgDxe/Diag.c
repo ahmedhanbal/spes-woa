@@ -92,6 +92,25 @@ VOID CardLogSave(CONST CHAR8 *Log, UINTN Len)
   UINTN                                   n = 0, i;
 
   if (card == NULL) {
+    STATIC BOOLEAN         tried;
+    EFI_BLOCK_IO_PROTOCOL  *bio;
+
+    if (tried) {
+      return;                                       /* no card: do not search on every log line */
+    }
+    tried = TRUE;
+    /* BDS connects file systems only when it boots: bind FAT to the SD card (512-byte blocks, UFS has 4096) */
+    if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &n, &h))) {
+      for (i = 0; i < n; i++) {
+        if (!EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiBlockIoProtocolGuid, (VOID **)&bio)) &&
+            bio->Media->BlockSize == 512 && bio->Media->MediaPresent) {
+          gBS->ConnectController (h[i], NULL, NULL, TRUE);
+        }
+      }
+      FreePool (h);
+      h = NULL;
+      n = 0;
+    }
     if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &n, &h))) {
       return;
     }
@@ -107,6 +126,7 @@ VOID CardLogSave(CONST CHAR8 *Log, UINTN Len)
       root->Close (root);
     }
     FreePool (h);
+    LOG ("card log: %u file systems, card %a\n", (UINT32)n, card != NULL ? "found" : "NOT found");
     if (card == NULL) {
       return;
     }

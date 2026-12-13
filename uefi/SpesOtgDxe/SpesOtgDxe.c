@@ -140,6 +140,16 @@ STATIC UINTN mSeBase = SPES_SE1_BASE;
 #define MAX_OP_CTRL1_R           0x05   /* D+/D- switch: NoBCComp 7, RCPS 6, D+ 5:3, D- 2:0 */
 #define MAX_OP_CTRL1_W           0x06
 #define MAX_COM_USB              0x09   /* D+ and D- to the SoC, what Linux sends for an OTG device */
+#define MAX_OP_CCCTRL1_R         0x0B   /* SrcCurCh 7, SrcCur 6:5, SrcSnk 4, SnkSrc 3, DbgEn 2, AudEn 1, DetEn 0 */
+#define MAX_OP_CCCTRL1_W         0x0C
+#define MAX_OP_CCCTRL2_R         0x0D
+#define MAX_OP_CCCTRL3_R         0x0F
+#define MAX_CC_DUAL_ROLE         0x19   /* SrcSnk | SnkSrc | DetEn, the Linux default */
+#define MAX_OP_AUTO_VBUS         0x54   /* data 0: the MCU leaves the boost to us, as Linux does */
+#define MAX_OP_ALTMODE           0x55   /* data 3, part of the Linux start sequence */
+#define MAX_OP_AUTO_IBUS         0x57   /* data 1, same */
+#define MAX_COM_USB_MANUAL       0x89   /* like MAX_COM_USB, but ignoring the charger detection */
+#define MAX_USBC_RESET           0x80   /* write 0x0F: restart the MCU (max77729_reset_ic) */
 #define MAX_CHG_CNFG06           0xBD   /* CHGPROT = bits 3:2, 3 = CNFG registers writable */
 #define MAX_CC_NONE              0
 #define MAX_CC_SINK              1
@@ -440,6 +450,9 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
  * the touch code, so never from a timer). Returns the CC state, 0xFF = MCU did not answer.
  */
 STATIC UINT8 mCcLast = 0xFF;
+STATIC UINT8 mCcRaw;
+STATIC UINTN mEmptyPolls;
+STATIC BOOLEAN mMcuReset, mForced;
 STATIC UINTN mSourcePolls;                              /* polls (2 per second) since the OTG device was attached */
 STATIC UINT8 mBoostReg, mSwitchReg;                     /* read back, shown on the touch page */
 
@@ -479,9 +492,9 @@ STATIC EFI_STATUS MaxOpcode(UINT8 Op, CONST UINT8 *In, UINT8 *Out)
 }
 
 /* Close the MAX77729 D+/D- switch towards the SoC; without it an OTG device has power but no data lines. */
-STATIC EFI_STATUS MaxUsbSwitch(VOID)
+STATIC EFI_STATUS MaxUsbSwitch(UINT8 v)
 {
-  UINT8      v = MAX_COM_USB, before = 0, after = 0;
+  UINT8      before = 0, after = 0;
   UINTN      old = GeniSelect (SPES_SE1_BASE);
   EFI_STATUS r = MaxOpcode (MAX_OP_CTRL1_R, NULL, &before);
   EFI_STATUS s = MaxOpcode (MAX_OP_CTRL1_W, &v, NULL);
@@ -491,6 +504,47 @@ STATIC EFI_STATUS MaxUsbSwitch(VOID)
   mSwitchReg = after;
   LOG ("usb switch: %02x (%r) -> write %r -> %02x (%r)\n", before, r, s, after, t);
   return s;
+}
+
+/*
+ * Android resets the MCU when it reboots and configures it again in its own probe; nothing does that for us.
+ * Without both role bits the port never becomes a source and an OTG adapter looks like "nothing attached".
+ * SE1 must be selected.
+ */
+STATIC VOID MaxCcInit(CONST CHAR8 *When)
+{
+  UINT8      c1 = 0, c2 = 0, c3 = 0, after = 0, v, off = 0, alt = 3, sw = MAX_COM_USB, ibus = 1;
+  EFI_STATUS a = MaxOpcode (MAX_OP_CCCTRL1_R, NULL, &c1);
+  EFI_STATUS b = MaxOpcode (MAX_OP_CCCTRL2_R, NULL, &c2);
+  EFI_STATUS c = MaxOpcode (MAX_OP_CCCTRL3_R, NULL, &c3);
+  EFI_STATUS w = EFI_SUCCESS, d;
+
+  v = (UINT8)(c1 | MAX_CC_DUAL_ROLE);
+  if (EFI_ERROR (a) || v != c1) {
+    w = MaxOpcode (MAX_OP_CCCTRL1_W, &v, NULL);
+  }
+  MaxOpcode (MAX_OP_CCCTRL1_R, NULL, &after);
+  d = MaxOpcode (MAX_OP_AUTO_VBUS, &off, NULL);
+  MaxOpcode (MAX_OP_ALTMODE, &alt, NULL);               /* same order as dmesg of the working Android kernel */
+  MaxOpcode (MAX_OP_CTRL1_W, &sw, NULL);
+  MaxOpcode (MAX_OP_AUTO_IBUS, &ibus, NULL);
+  LOG ("%a cc ctrl1=%02x (%r) ctrl2=%02x (%r) ctrl3=%02x (%r), write %02x: %r -> %02x, auto vbus off: %r\n",
+       When, c1, a, c2, b, c3, c, v, w, after, d);
+}
+
+STATIC VOID MaxMcuReset(VOID)
+{
+  EFI_STATUS s = RegWrite (MAX_USBC_ADDR, MAX_USBC_RESET, 0x0F);
+  UINT8      hw = 0;
+  UINTN      i;
+
+  for (i = 0; i < 20; i++) {
+    MicroSecondDelay (100 * 1000);
+    if (i >= 4 && !EFI_ERROR (RegRead (MAX_USBC_ADDR, 0x00, &hw)) && hw == 0x1A) {
+      break;
+    }
+  }
+  LOG ("usbc mcu reset: %r, back after %u00 ms, hw rev %02x\n", s, (UINT32)(i + 1), hw);
 }
 
 VOID TypecRegs(UINT8 *Boost, UINT8 *Switch)
@@ -511,7 +565,30 @@ UINT8 TypecPoll(VOID)
     GeniSelect (old);
     return 0xFF;
   }
+  if (cc != mCcRaw) {
+    LOG ("cc_status0=%02x\n", cc);
+    mCcRaw = cc;
+  }
   cc &= 7;
+  if (cc == MAX_CC_NONE && ++mEmptyPolls == 12 && !mMcuReset) {
+    mMcuReset = TRUE;                                   /* empty for 6 s: one restart of the MCU */
+    MaxMcuReset ();
+    MaxCcInit ("after reset");
+  } else if (cc == MAX_CC_NONE && mEmptyPolls == 24 && !mForced) {
+    /* still nothing after 12 s: power the port anyway. A plain stick needs only 5 V and the data lines. */
+    mForced = TRUE;
+    s = MaxOtgSet (TRUE);
+    MicroSecondDelay (50 * 1000);
+    RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &mBoostReg);
+    LOG ("typec: nothing detected, forcing the boost: %r cnfg00=%02x\n", s, mBoostReg);
+    MaxUsbSwitch (MAX_COM_USB_MANUAL);
+    MaxDump ("forced");
+  } else if (cc == MAX_CC_NONE && mEmptyPolls == 36 && mForced && DiagUsbDisks () == 0) {
+    MaxDump ("forced, no disk after 6 s");
+    DiagUsb ();
+  } else if (cc != MAX_CC_NONE) {
+    mEmptyPolls = 0;
+  }
   if (cc != mCcLast) {
     if (cc == MAX_CC_SOURCE) {
       s = MaxOtgSet (TRUE);
@@ -519,10 +596,11 @@ UINT8 TypecPoll(VOID)
       RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &cn);
       mBoostReg = cn;
       LOG ("typec: %u -> source, boost on: %r cnfg00=%02x\n", mCcLast, s, cn);
-      MaxUsbSwitch ();
+      MaxUsbSwitch (MAX_COM_USB);
       MaxDump ("source");
     } else {
-      if (mCcLast == MAX_CC_SOURCE) {
+      if (mCcLast == MAX_CC_SOURCE || (mForced && cc == MAX_CC_SINK)) {
+        mForced = FALSE;
         s = MaxOtgSet (FALSE);
         mBoostReg = MAX_MODE_BUCK_CHG;
       }
@@ -849,11 +927,17 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
   /* unattended: log the hardware state into ramoops and go back to Android (tools/android/uefi_selftest.sh) */
   DiagGpio ("rtb");
   MaxDump ("rtb");
+  GeniSelect (SPES_SE1_BASE);
+  MaxMcuReset ();
+  MaxCcInit ("after reset");
+  gBS->Stall (2 * 1000 * 1000);
+  MaxDump ("after reset");
   DiagUsb ();
   LOG ("selftest: checkpoint before the usb switch\n");
-  MaxUsbSwitch ();                                      /* harmless with a PC attached: already on USB */
+  MaxUsbSwitch (MAX_COM_USB);                           /* harmless with a PC attached: already on USB */
   TouchDiag ();
   LOG ("selftest: done, warm reset\n");
+  LogToCard ();
   gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
 #endif
 
@@ -1019,6 +1103,7 @@ SpesOtgEntry (
 #ifdef SPES_CHG_MAX77729
   {
     MaxDump ("entry");
+    MaxCcInit ("entry");
     TypecPoll ();
     (VOID)BqRegs; (VOID)TcRegs; (VOID)r03; (VOID)r07; (VOID)r0b; (VOID)r0c;
     return EFI_SUCCESS;
