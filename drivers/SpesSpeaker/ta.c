@@ -159,7 +159,7 @@ NTSTATUS TaI2cList(UCHAR Addr, const UCHAR (*Pairs)[2], ULONG N, ULONG *Done)
 NTSTATUS TaApr(UCHAR Svc, USHORT SrcPort, USHORT DstPort, ULONG Opcode, const ULONG *Dw, ULONG N,
                ULONG *RspOpcode, ULONG *Rsp, ULONG MaxWords, ULONG TimeoutMs)
 {
-    ULONG *pkt = (ULONG *)g_Pkt, i, n, bytes = 20 + 4 * N, token, got, waited;
+    ULONG *pkt = (ULONG *)g_Pkt, i, n, bytes = 20 + 4 * N, token, got, waited, hdr;
     NTSTATUS status;
 
     if (bytes > sizeof(g_Pkt)) {
@@ -189,15 +189,22 @@ NTSTATUS TaApr(UCHAR Svc, USHORT SrcPort, USHORT DstPort, ULONG Opcode, const UL
         if (pkt[3] != token) {
             continue;
         }
-        n = (got - 20) / 4;
+        /* header length is in the packet (bits 7:4, words): the ADSP of spes sends 8 words, 3 more than our 5 */
+        hdr = (pkt[0] >> 4) & 0xF;
+        if (hdr < 5 || hdr * 4 > got) {
+            LogPrint("apr svc %u %08x: bad reply header %08x, %u bytes\r\n", Svc, Opcode, pkt[0], got);
+            status = STATUS_INVALID_NETWORK_RESPONSE;
+            break;
+        }
+        n = got / 4 - hdr;
         if (RspOpcode != NULL) {
             *RspOpcode = pkt[4];
         }
         for (i = 0; Rsp != NULL && i < MaxWords; i++) {
-            Rsp[i] = i < n ? pkt[5 + i] : 0;
+            Rsp[i] = i < n ? pkt[hdr + i] : 0;
         }
-        if (pkt[4] == 0x000110E8 && n >= 2 && pkt[6] != 0) {
-            LogPrint("apr svc %u %08x: status %u\r\n", Svc, Opcode, pkt[6]);
+        if (pkt[4] == 0x000110E8 && n >= 2 && pkt[hdr + 1] != 0) {
+            LogPrint("apr svc %u %08x: status %u\r\n", Svc, Opcode, pkt[hdr + 1]);
             status = STATUS_UNSUCCESSFUL;
         }
         Unlock();

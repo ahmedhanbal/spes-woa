@@ -17,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v1.0 (spes: APR, aw87559)"
+#define TSPK_VERSION   "v1.1 (spes: APR, aw87559)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */

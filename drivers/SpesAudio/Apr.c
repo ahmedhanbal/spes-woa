@@ -55,15 +55,22 @@ STATIC VOID CoreCmd(UINT32 Opcode)
 STATIC VOID AprRx(CONST UINT8 *Data, UINT32 Len)
 {
   CONST APR_HDR *h = (CONST APR_HDR *)Data;
-  CONST UINT32 *p = (CONST UINT32 *)(Data + sizeof (APR_HDR));
-  UINT32 n, i;
+  CONST UINT32 *p;
+  UINT32 n, i, hdr;
 
   mRx++;
   if (Len < sizeof (APR_HDR) || h->Size < sizeof (APR_HDR) || h->Size > Len) {
     Out ("  t=%u.%03u apr: bad packet, %u B\r\n", T, Len);
     return;
   }
-  n = (h->Size - sizeof (APR_HDR)) / 4;
+  /* header length in words, bits 7:4: the ADSP of spes sends 8, i.e. 3 words more than sizeof (APR_HDR) */
+  hdr = ((h->Field >> 4) & 0xF) * 4;
+  if (hdr < sizeof (APR_HDR) || hdr > h->Size) {
+    Out ("  t=%u.%03u apr: bad header %04x\r\n", T, h->Field);
+    return;
+  }
+  p = (CONST UINT32 *)(Data + hdr);
+  n = (h->Size - hdr) / 4;
   if (h->DestSvc == APR_SVC_ADSP_CORE && h->Opcode == AVCS_CMDRSP_ADSP_EVENT_GET_STATE && n >= 1) {
     if (p[0] != mState) {
       Out ("  t=%u.%03u *** ADSP audio state = %u%a (after %u asks) ***\r\n", T, p[0], p[0] != 0 ? " READY" : "", (UINT32)mAsks);
