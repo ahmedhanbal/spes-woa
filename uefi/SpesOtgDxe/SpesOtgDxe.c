@@ -53,6 +53,16 @@ VOID LogAdd(CONST CHAR8 *Fmt, ...)
 }
 
 
+VOID LogToCard(VOID)
+{
+  STATIC UINTN  saved;
+
+  if (mLogLen != saved) {
+    saved = mLogLen;
+    CardLogSave (mLog, mLogLen);
+  }
+}
+
 /* TLMM */
 #define TLMM_PIN(tile, pin)   (0x00400000UL + (tile) + (pin) * 0x1000UL)
 #define TLMM_WEST             0x00100000UL
@@ -797,6 +807,7 @@ STATIC UINTN BootMenu(UINTN TimeoutSec)
     if ((ticks % 5) == 0) {
       UINT8 cc = TypecPoll ();
       gST->ConOut->SetCursorPosition (gST->ConOut, 0, MENU_ROW + 2 + MENU_COUNT + 3);
+      LogToCard ();
       ConPrint ("  USB port: %a, %u USB disk(s)          \r\n", TypecName (cc), (UINT32)DiagUsbDisks ());
     }
     if (KeyPressed (&key)) {
@@ -966,6 +977,7 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
    * (rt1711h DRP toggling: hub -> OTG boost, charger -> sink), so hub/charger hot-swap there.
    */
   LOG ("boot: Windows%a\n", choice == MENU_WINDOWS_NOGPU ? " (no GPU)" : "");
+  LogToCard ();
   gBS->RaiseTPL (TPL_CALLBACK);
 }
 

@@ -493,6 +493,7 @@ UINTN WinReMenu(UINTN TimeoutSec)
   for (;;) {
     if ((++loops % 32) == 0) {                           /* about twice a second */
       ready = DrawUsb (FALSE);
+      LogToCard ();
     }
     if (!ready) {
       start = GetTimeInNanoSecond (GetPerformanceCounter ());

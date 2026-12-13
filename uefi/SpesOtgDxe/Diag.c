@@ -21,6 +21,7 @@
 #include <Protocol/BlockIo.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/PciIo.h>
+#include <Protocol/SimpleFileSystem.h>
 #include <Protocol/Usb2HostController.h>
 #include <Protocol/UsbIo.h>
 #include "SpesOtg.h"
@@ -75,6 +76,63 @@ VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
     }
   }
   mRamPos += Len;
+}
+
+/*
+ * Save the log as \spes-uefi.log on the test SD card (tools/winpe/mkcard.sh): unlike ramoops it survives any
+ * reset. Only a volume that has \sources\boot.wim is written, which no internal partition of the phone has.
+ * Call at TPL_APPLICATION.
+ */
+VOID CardLogSave(CONST CHAR8 *Log, UINTN Len)
+{
+  STATIC EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *card;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL         *fs;
+  EFI_FILE_PROTOCOL                       *root, *f;
+  EFI_HANDLE                              *h = NULL;
+  UINTN                                   n = 0, i;
+
+  if (card == NULL) {
+    if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &n, &h))) {
+      return;
+    }
+    for (i = 0; i < n && card == NULL; i++) {
+      if (EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&fs)) ||
+          EFI_ERROR (fs->OpenVolume (fs, &root))) {
+        continue;
+      }
+      if (!EFI_ERROR (root->Open (root, &f, L"\\sources\\boot.wim", EFI_FILE_MODE_READ, 0))) {
+        f->Close (f);
+        card = fs;
+      }
+      root->Close (root);
+    }
+    FreePool (h);
+    if (card == NULL) {
+      return;
+    }
+  }
+  if (EFI_ERROR (card->OpenVolume (card, &root))) {
+    return;
+  }
+  /* the log only grows, so rewriting from the start never leaves a stale tail within one boot */
+  if (!EFI_ERROR (root->Open (root, &f, L"\\spes-uefi.log", EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0))) {
+    STATIC BOOLEAN fresh = TRUE;
+    if (fresh) {
+      f->Delete (f);                                /* from an earlier boot */
+      f = NULL;
+    }
+    fresh = FALSE;
+    if (f != NULL) {
+      f->Close (f);
+    }
+  }
+  if (!EFI_ERROR (root->Open (root, &f, L"\\spes-uefi.log",
+                              EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0))) {
+    f->Write (f, &Len, (VOID *)Log);
+    f->Flush (f);
+    f->Close (f);
+  }
+  root->Close (root);
 }
 
 /* ---- self-test watchdog -------------------------------------------------------- */

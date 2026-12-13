@@ -30,6 +30,8 @@ VOID       TypecRegs (UINT8 *Boost, UINT8 *Switch);   /* CNFG_00 (0A = boost on)
 
 /* Diag.c */
 VOID       RamLogAppend (CONST CHAR8 *Str, UINTN Len);
+VOID       CardLogSave (CONST CHAR8 *Log, UINTN Len);
+VOID       LogToCard (VOID);                  /* SpesOtgDxe.c: CardLogSave if the log grew */
 VOID       DiagWatchdogStart (UINTN Seconds);
 VOID       DiagGpio (CONST CHAR8 *When);
 VOID       DiagUsb (VOID);
