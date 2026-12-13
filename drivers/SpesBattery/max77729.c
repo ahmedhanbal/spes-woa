@@ -41,7 +41,7 @@ static HANDLE  g_BusHandle;
 
 static VOID BusLock(VOID)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\SpesI2cSe1");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\KernelObjects\\SpesI2cSe1");
     LARGE_INTEGER t;
 
     if (g_Bus == NULL) {

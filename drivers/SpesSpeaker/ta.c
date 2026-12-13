@@ -146,6 +146,7 @@ NTSTATUS TaI2cList(UCHAR Addr, const UCHAR (*Pairs)[2], ULONG N, ULONG *Done)
     Unlock();
     *Done = t.Done;
     if (NT_SUCCESS(status) && t.Result != 0) {
+        LogPrint("amp %02x: i2c result %u (1 NACK, 2 error, 3 timeout, 4 no bus) after %u writes\r\n", Addr, t.Result, t.Done);
         status = STATUS_IO_DEVICE_ERROR;
     }
     return status;

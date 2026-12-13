@@ -164,13 +164,20 @@ STATIC BOOLEAN BusOpen(BOOLEAN Log)
 STATIC PKEVENT mBus;
 STATIC HANDLE  mBusHandle;
 
-/* From the driver's own system thread: the handle keeps the name alive and must belong to the System process */
+/* From the driver's own system thread: the handle keeps the name alive and must belong to the System process.
+   \KernelObjects exists before the drivers start, \BaseNamedObjects does not (v0.10: no lock, so no amp writes). */
 VOID AmpBusInit(VOID)
 {
-  UNICODE_STRING name = RTL_CONSTANT_STRING (L"\\BaseNamedObjects\\SpesI2cSe1");
+  UNICODE_STRING name = RTL_CONSTANT_STRING (L"\\KernelObjects\\SpesI2cSe1");
+  STATIC BOOLEAN said;
 
-  if (mBus == NULL) {
-    mBus = IoCreateSynchronizationEvent (&name, &mBusHandle);
+  if (mBus != NULL) {
+    return;
+  }
+  mBus = IoCreateSynchronizationEvent (&name, &mBusHandle);
+  if (mBus != NULL || !said) {
+    Out ("  i2c bus lock: %a\r\n", mBus != NULL ? "ready" : "NOT created, trying again");
+    said = TRUE;
   }
 }
 
