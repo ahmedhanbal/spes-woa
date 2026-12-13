@@ -30,7 +30,7 @@ Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to
 | Battery level | works, read only |
 | Volume buttons | work |
 | USB host | works when the drive is attached in the boot menu |
-| Speaker | in progress: Windows sees the device, no sound yet |
+| Speaker | works, bottom speaker only |
 | Mobile data, calls, Bluetooth, camera, sensors, standby | not working |
 
 Do not install Windows 11 24H2 or later: it does not start on this SoC. The steps in `tools/winusb/install` are for this
