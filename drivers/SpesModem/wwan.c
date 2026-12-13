@@ -1,7 +1,8 @@
 /*
  * SIM / mobile network, stage 1: QMI clients towards the modem over QRTR, log only.
  *
- *  - DMS  (svc 0x02): IMEI, firmware revision, operating mode; puts the modem ONLINE.
+ *  - DMS  (svc 0x02): firmware revision, operating mode; puts the modem ONLINE, only with C:\spes\fw\sim.on.
+ *  IMEI and ICCID are never logged.
  *  - UIM  (svc 0x0B): card status (SIM present, application state, PIN state / retries).
  *  - NAS  (svc 0x03): registration, operator (MCC/MNC/name), radio technology, LTE signal.
  *
@@ -50,6 +51,7 @@ STATIC CLIENT  mCl[CL_COUNT] = { { SVC_DMS }, { SVC_NAS }, { SVC_UIM }, { SVC_WD
 STATIC UINT16  mTxn = 1;
 STATIC UINTN   mLastPoll;
 STATIC BOOLEAN mOnlineSent;
+STATIC UINT8   mLowPowerTries;
 
 /* last logged state, to log only changes */
 STATIC CHAR8   mImei[20], mRev[64];
@@ -434,6 +436,8 @@ VOID WwanPoll(VOID)
 
 /* ---------------- responses ---------------- */
 
+STATIC BOOLEAN SimOn(VOID);
+
 STATIC VOID DmsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
 {
   UINT16 l, err = Result (D, Len);
@@ -448,7 +452,7 @@ STATIC VOID DmsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
     if ((v = Tlv (D, Len, 0x11, &l)) != NULL) {
       Str (v, l, mImei, sizeof (mImei));
     }
-    Out ("  wwan: IMEI %a\r\n", mImei);
+    Out ("  wwan: IMEI %a\r\n", mImei[0] != 0 ? "read" : "missing");
     break;
   case DMS_GET_REVISION:
     if ((v = Tlv (D, Len, 0x01, &l)) != NULL) {
@@ -460,6 +464,17 @@ STATIC VOID DmsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
     if ((v = Tlv (D, Len, 0x01, &l)) != NULL && l >= 1 && (INT32)v[0] != mOperMode) {
       mOperMode = v[0];
       Out ("  wwan: operating mode %u (%a)\r\n", v[0], ModeName (v[0]));
+    }
+    if (!SimOn ()) {
+      /* Without the IPA data path nobody takes the downlink data: once registered on LTE with PS attached the modem
+         asserts ("ipa_dl_opt_lte.c: new_free_space > 0", spes 2026-12-13) and Wi-Fi dies with it. Cellular radio off. */
+      if (mOperMode == 0 && mLowPowerTries < 5) {
+        UINT8 t[4] = { 0x01, 0x01, 0x00, 0x01 };   /* mode 1 = low power (airplane mode) */
+        mLowPowerTries++;
+        Out ("  wwan: sim.on missing, requesting LOW POWER\r\n");
+        Send (CL_DMS, DMS_SET_OPER_MODE, t, 4);
+      }
+      break;
     }
     if (mOperMode != 0 && mOperMode != 4 && !mOnlineSent) {
       UINT8 t[4] = { 0x01, 0x01, 0x00, 0x00 };     /* TLV 0x01 len 1: mode 0 = online */
@@ -507,6 +522,7 @@ STATIC VOID Dump(CONST CHAR8 *Tag, CONST UINT8 *V, UINT16 L)
  * activate 1}, TLV 0x10 {logical slot (1-based), aid_len, aid[]}.
  */
 /*
+ * Also decides whether the cellular radio is switched on at all (DmsRx).
  * Opt-in while it crashes the modem (and so Wi-Fi) ~20 s later with "Task starvation: modem_cfg":
  * only with C:\spes\fw\sim.on present.
  */
@@ -612,7 +628,6 @@ STATIC VOID UimRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
       UINT8 i;
       ZeroMem (mSlotRaw, sizeof (mSlotRaw));
       CopyMem (mSlotRaw, v, MIN (l, sizeof (mSlotRaw)));
-      Dump ("slot status", v, l);
       for (i = 0; i < v[0] && p + 10 <= end; i++) {
         UINT32 card = *(CONST UINT32 *)p, act = *(CONST UINT32 *)(p + 4);
         Out ("  wwan: physical slot %u: card %a, slot %a, logical slot %u, iccid %u B\r\n", i + 1,
@@ -697,6 +712,6 @@ BOOLEAN WwanRx(UINT32 DstPort, CONST UINT8 *D, UINT32 Len)
 VOID WwanSummary(VOID)
 {
   Out ("  wwan: dms %u nas %u uim %u, IMEI %a, mode %d, SIM %u/%u, reg %u radio %a, %03u-%02u \"%a\", rsrp %d\r\n",
-       mCl[CL_DMS].Up, mCl[CL_NAS].Up, mCl[CL_UIM].Up, mImei, mOperMode, mCard[0], mCard[3], mReg[0],
+       mCl[CL_DMS].Up, mCl[CL_NAS].Up, mCl[CL_UIM].Up, mImei[0] != 0 ? "read" : "missing", mOperMode, mCard[0], mCard[3], mReg[0],
        RadioName (mReg[4]), mMcc, mMnc, mOper, mRsrp);
 }
