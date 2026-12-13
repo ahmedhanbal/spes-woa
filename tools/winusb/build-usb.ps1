@@ -2,7 +2,9 @@
   Build a bootable full Windows 11 ARM64 USB drive for spes. ERASES the drive. Run elevated.
     build-usb.ps1 -Serial <disk serial> -SizeGB <whole GB> -Iso E:\ -Drivers <folder with SpesTouch\> -Hives <folder>
   <Hives> holds SYSTEM and SOFTWARE from the same image, edited with tools/winpe/hive.py usb (reg load refuses the
-  hives on the USB drive: "The filename or extension is too long"). -Resume keeps an already applied image.
+  hives on the USB drive: "The filename or extension is too long"). -Resume keeps an already applied image; after an
+  interrupted or failed first start, <Hives> must then hold all hives of the image (SAM, SECURITY, DEFAULT, DRIVERS,
+  COMPONENTS, BBI, ELAM too: they are tied to each other) so that setup starts again from the beginning.
   Only a USB disk that matches both serial and size is touched. 24H2 (26100) and later do not boot on this SoC.
   Windows keeps the phone's internal storage offline (SanPolicy 4).
 #>
@@ -61,7 +63,12 @@ try {
     }
 
     'STEP 3/6 settings'
-    foreach ($f in 'SYSTEM', 'SOFTWARE') {
+    if ($Resume) {
+        foreach ($f in 'SAM', 'SECURITY', 'DEFAULT', 'DRIVERS', 'COMPONENTS') { if (-not (Test-Path "$Hives\$f")) { throw "missing hive $f" } }
+        Remove-Item -Recurse -Force "$w\Windows\Panther" -ErrorAction SilentlyContinue        # setup's progress and logs
+        Get-ChildItem -Force "$w\Windows\System32\config" -File | Where-Object Name -match '\.(LOG[12]?|blf|regtrans-ms)$' | Remove-Item -Force
+    }
+    foreach ($f in (Get-ChildItem $Hives -File).Name) {
         $to = "$w\Windows\System32\config\$f"
         Copy-Item -Force "$Hives\$f" $to                        # overwrites the contents, keeps the file's permissions
         if ((Get-FileHash $to).Hash -ne (Get-FileHash "$Hives\$f").Hash) { throw "hive $f was not copied correctly" }
