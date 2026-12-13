@@ -22,4 +22,5 @@ SpesGpuW\devcon.exe status ACPI\TPZG0610 >> %L% 2>&1
 del C:\spes\gpuw.guard
 echo Done, turning off. Start Windows again with Continue in the menu.
 echo If the screen stays black then: hold Power, pick "Windows without GPU", run undo-gpu.
-pause
+echo This window closes by itself.
+timeout /t 30 /nobreak >nul

@@ -18,4 +18,5 @@ echo.
 find "perf_state ->" C:\SpesCpu.log
 echo.
 echo Done. Check the speed in Task Manager, Performance, CPU.
-pause
+echo This window closes by itself.
+timeout /t 30 /nobreak >nul

@@ -9,4 +9,5 @@ del C:\spes\umd.enable 2>nul
 echo guard> C:\spes\gpuw.guard
 echo GPU drawing is off and the GPU driver will not start any more. Shut down and start again with Continue.
 echo To try again: run 2-gpu-driver.
-pause
+echo This window closes by itself.
+timeout /t 30 /nobreak >nul
