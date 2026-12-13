@@ -17,8 +17,12 @@ Port MakrSas/topaz-woa (Redmi Note 12 4G, SM6225 + same Adreno 610) to **spes** 
 Done / working on hardware:
 - Mu-Silicium UEFI for `spesPkg` builds and `fastboot boot`s to the UEFI menu. Display OK, volume/power buttons OK.
 
-Broken (the two current blockers):
-- **Touch does not work** in the menu.
+Update 2026-12-13 (details and register values: HANDOFF.md section 11):
+- **Touch: init works on hardware** (chip ID 0x54 read in UEFI). Cause was GPIO98 being an *egpio* pin. A real tap has not been confirmed yet. Same fix in `drivers/SpesTouch`, not built or run.
+- **USB: controller is up in host mode.** The boost now follows the Type-C state (`TypecPoll()`), it is no longer forced on at boot. Not tested with a stick yet.
+- **You can test without Ahmed**: `SPES_AUTOTEST=1 uefi/build_spes_uefi.sh ...`, then `tools/android/uefi_selftest.sh <image> <log>` (fastboot boot, self-test, warm reset to Android, log read from ramoops over adb). Text menu item "Reboot to Android, keep log" does the same by hand; read it with `adb exec-out "su -c 'cat /sys/fs/pstore/console-ramoops-0'" | python tools/android/ramlog.py`.
+
+Still open:
 - **USB host not detected**: a Rufus "Windows to Go" stick on an OTG adapter does not appear as "USB Storage".
 
 Not started: ACPI for Windows (DSDT from DT), Windows install/boot, GPU, battery (needs a MAX77729 gauge/charger driver rewrite of `drivers/SpesBattery`), Wi-Fi, modem, audio.
@@ -55,8 +59,8 @@ Known-good pins (from tapas): Mu-Silicium e5f9ec06, Mu_Basecore bb557081, Silici
 - `drivers/Spes{Touch,Display,Backlight,Buttons,Battery,Cpu,Rpm,Gpu,GpuW,Wifi,Modem}` Windows drivers (touch.c = FocalTech).
 - `tools/android/spes_dump.sh` (phone-side root dump), `tools/bcdsys_update_device_spes.sh` (still has **topaz's** disk GUIDs: spes sda GUID is `E685033C-8D8D-E39C-4054-C54BBA64D449`; must be adapted before use), `reference/max77729-linux/` (kernel driver for register semantics), `docs/spes/hw-snapshots/`.
 
-## 4. Blocker A: touch
-Facts: FocalTech FT-series (probably FT3418, Samsung panel fw name `focaltech_ts_fw_samsung.bin`) at I2C 0x38 on QUP SE2 `0x4A88000` (GPIO6 SDA / GPIO7 SCL, GCC CBCR 0x1F3A4, RCG 0x1F3A8, vote bit 12). IRQ GPIO80, RST GPIO86, **AVDD GPIO98 (TLMM_SOUTH)**, 1080x2400. Pins/clock registers cross-checked against the kernel's pinctrl: believed correct. `vcc_i2c-supply` = RPM LDO `pm6125_l9` 1.8 V: **suspected off** under UEFI (not verified).
+## 4. Blocker A: touch (solved 2026-12-13 up to a real tap; the L9 theory below was wrong)
+Facts: FocalTech **FT5452** [measured] at I2C 0x38 on QUP SE2 `0x4A88000` (GPIO6 SDA / GPIO7 SCL, GCC CBCR 0x1F3A4, RCG 0x1F3A8, vote bit 12). IRQ GPIO80, RST GPIO86, **AVDD GPIO98 (TLMM_SOUTH)**, 1080x2400. Pins/clock registers cross-checked against the kernel's pinctrl: believed correct. `vcc_i2c-supply` = RPM LDO `pm6125_l9` 1.8 V: **suspected off** under UEFI (not verified).
 Recent commits increased reset/init delays and enabled internal pull-ups. The touch page draws an overlay line: `TOUCH: ID=0x%02X ST=0x%X FW=0x%04X`. Decode `ST`: 0x3 = SE2 firmware not loaded as I2C; **0xE = NACK** (chip unpowered or in reset); 0x12 = bus stuck/arbitration; ID 0 = chip held in reset or read failed. Ask Ahmed for that line first.
 If `ST=0xE`: the likely fix is enabling pm6125 L9 (and possibly the panel/touch rail) over SPMI/RPMh from the DXE, or checking the DT regulators for `vdd-supply`/`avdd`. Verify rails with Ahmed's phone DT in `docs/spes/hw-snapshots/` and `/sys/class/regulator` on Android (`su -c`).
 

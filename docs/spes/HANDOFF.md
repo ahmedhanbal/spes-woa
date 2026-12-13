@@ -106,3 +106,22 @@ Already applied in `uefi/SpesOtgDxe/SpesOtgDxe.c` and `.inf` (the new helper pas
 - The uploaded dump tarball contains the device serial number and CPUID in `sys/cmdline.txt` (the first script version didn't redact it). Fixed in the current `spes_dump.sh`; don't re-share that tarball unredacted.
 - Everything in sections 3 and 6 is unbuilt and unflashed. Treat the first flash as an experiment: use `fastboot boot` (RAM only), never write partitions until UEFI boots reliably.
 - Facts in the topaz-woa and Mu-Silicium repos were read from the clones on 2026-10-04; they change frequently, so re-check the `display` branch before starting.
+
+## 11. Update 2026-12-13 (measured on the phone over adb)
+
+Phone state: kernel `4.19.325-hanbal-gforce-suNextNF`, `ro.build.version.incremental` = `OS3.0.3.0.VLCCNXM` (the October dump was `OS4.0.0.22.XPACNXM`), slot `_a`.
+
+- **[measured]** Every `/reserved-memory` region is unchanged against section 3, so `mu-memorymap-spes.patch` still fits.
+- **[measured]** Touch chip is **FT5452** (`0xA3`=0x54, `0x9F`=0x52, driver "IC ID:0x5452"), firmware 0x17: same as topaz, not FT3418.
+- **[measured]** `pm6125_l9` (touch `vcc_i2c`) is on under Android at 1.8 V. Its state under UEFI is still unknown.
+- **[derived, from `pinctrl-khaje.c` / `gcc-khaje.c`]** Pins 4-7, 66, 80, 86 are TLMM WEST, 98 and 105 SOUTH; SE1/SE2 clock offsets in `gSpesSe1/2` are right. MAX77729 IRQ is GPIO105.
+- **[measured]** Type-C MCU at 0x25 answers: HW rev 0x1A, FW rev 0x02; `CC_STATUS0` (0x0A) = 0x71 with a PC attached. Bits 2:0 = CC state: 0 none, 1 sink, 2 source.
+- **[derived, from the Linux driver]** Linux turns the boost on only when the MCU reports `source`, and off on detach. Opcode 0x54 data 0 turns the MCU's own "auto VBUS" off.
+- **[measured]** The spes and tapas USB DXE binaries (UsbConfigDxe, UsbPwrCtrlDxe, UsbfnDwc3Dxe, UsbDeviceDxe, UsbMsdDxe) are byte-identical, and both phones are platform type 0x22 (spes board-id 0x20022), so the host-role patch in `UsbConfigDxe.patched.efi` applies to spes as well.
+- **[measured, root cause of the dead touch]** GPIO98 (touch AVDD) is an *egpio* pin: CTL reads `0x801`, bit 11 = `egpio_present`. Until bit 12 (`egpio_enable`) is set the output is not driven, the chip has no power and NACKs. Linux does this in `msm_pinmux_set_mux()`; topaz used GPIO36, which is not egpio. GPIO105 is egpio too.
+- **[measured]** With bit 12 set: NACK for about 20 ms after reset, then ID `0xEF` (firmware starting), then `0x54` after about 140 ms. SDA/SCL idle high without our pull-ups, so L9 (1.8 V) is on under UEFI.
+- **[derived]** spes touch raw coordinates are panel pixels (1080x2400); topaz's 1.25x scale does not apply.
+- **[measured]** USB in UEFI at ReadyToBoot: GDSC and clocks on, GCTL=`0x00101004` (PRTCAP = host), USBCMD=1, PORTSC1/2=`0x2A0` (powered, RxDetect), one XHCI controller bound. No device has been enumerated yet.
+- **[derived]** GPIO66 is not a USB switch on spes: the DT uses it for the cameras. Do not drive it.
+- **[measured]** ramoops: `0x5D000000` size 0x400000, record 0x80000, console 0x100000, pmsg 0x200000, no ftrace, no ECC. Console zone = `0x5D100000`.
+- `github.com/ahmedhanbal/kernel_xiaomi_sm6225_spes` returns 404 now; `github.com/ahmedhanbal/misdm680-spes` (branch `spes-r-oss`) has the same drivers.
