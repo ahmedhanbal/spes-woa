@@ -72,6 +72,19 @@ VOID     LogHex(_In_z_ PCSTR Prefix, _In_reads_(Len) const UCHAR *Buf, _In_ ULON
 
 /* ---- Device -------------------------------------------------------------- */
 
+typedef enum { EDGE_NONE, EDGE_HELD, EDGE_BACK, EDGE_CANCELLED } EDGE_STATE;
+
+typedef struct _GESTURE {
+    EDGE_STATE EdgeState;
+    UCHAR      EdgeId;
+    USHORT     EdgeX, EdgeY;
+    ULONGLONG  EdgeStart;                        /* interrupt time, 100 ns */
+    BOOLEAN    TapOk, Swallow;
+    USHORT     TapIds;                           /* contacts seen since the first finger came down */
+    USHORT     TapX[TS_MAX_CONTACTS], TapY[TS_MAX_CONTACTS];
+    ULONGLONG  TapStart;
+} GESTURE;
+
 typedef struct _DEVICE_CONTEXT {
     WDFDEVICE    Device;
     VHFHANDLE    Vhf;
@@ -93,6 +106,8 @@ typedef struct _DEVICE_CONTEXT {
     BOOLEAN      MouseMode;                      /* C:/touch.mouse: report an absolute mouse instead of touch */
     BOOLEAN      MouseDown;
     UCHAR        MouseId;                        /* contact that moves the mouse */
+    BOOLEAN      GesturesOn;                     /* unless C:/spes/gestures.off exists */
+    GESTURE      Gesture;
 } DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, DeviceGetContext)

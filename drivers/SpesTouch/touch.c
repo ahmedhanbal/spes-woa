@@ -33,12 +33,27 @@
  * a watchdog - even a still finger changes the frame bytes (fraction / weight noise); a contact
  * frame identical for 500 ms = frozen controller: report every contact lifted and reset it.
  * (The IRQ pulse is too short to be a reliable sign at 5 ms polling.)
+ * v0.18: gestures. Swipe in from the left edge = Consumer "AC Back"; two-finger tap = right click between the fingers. No HID
+ * keyboard on purpose: with one attached Windows may stop opening the touch keyboard by itself. C:\spes\gestures.off disables them.
  */
 #include "driver.h"
 
 #define REPORTID_TOUCH  0x01
 #define REPORTID_MAXCNT 0x02
 #define REPORTID_MOUSE  0x03
+#define REPORTID_CONSUMER 0x04
+
+#define FINGER_TIP      0x01
+#define FINGER_CONF     0x02                /* Confidence: cleared = unintended contact, Windows cancels it */
+
+/* gesture limits; 4 units = 1 pixel, 1080 x 2400 pixels, native portrait orientation */
+#define EDGE_ZONE       (32 * 4)            /* a touch that starts here may be "back" */
+#define EDGE_SWIPE      (80 * 4)            /* this far to the right = back, on release */
+#define EDGE_RETURN     (40 * 4)            /* moved back to here = changed their mind */
+#define EDGE_SLOP       (25 * 4)            /* more up/down than right = scrolling, hand it to Windows */
+#define EDGE_HOLD       (350 * 10000ULL)    /* resting on the edge = normal touch */
+#define TAP_SLOP        (25 * 4)
+#define TAP_TIME        (350 * 10000ULL)
 
 #define LE16(v) (UCHAR)((v) & 0xFF), (UCHAR)(((v) >> 8) & 0xFF)
 
@@ -52,7 +67,8 @@
     0xA1, 0x02,        /*   Collection (Logical)              */        \
     0x09, 0x42,        /*     Usage (Tip Switch)              */        \
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,         \
-    0x95, 0x07, 0x81, 0x03, /* 7 bit padding                  */        \
+    0x09, 0x47, 0x81, 0x02, /*   Usage (Confidence)           */        \
+    0x95, 0x06, 0x81, 0x03, /* 6 bit padding                  */        \
     0x09, 0x51,        /*     Usage (Contact Identifier)      */        \
     0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,                     \
     0x05, 0x01,        /*     Usage Page (Generic Desktop)    */        \
@@ -89,20 +105,30 @@ static const UCHAR g_ReportDescriptor[] = {
     0x25, TS_MAX_CONTACTS, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
     0xC0,
 
-    /* absolute mouse, used only in mouse mode (Windows PE has no touch input stack to rely on) */
+    /* absolute mouse: mouse mode (Windows PE has no touch input stack to rely on) and the two-finger right click */
     0x05, 0x01,             /* Usage Page (Generic Desktop) */
     0x09, 0x02,             /* Usage (Mouse) */
     0xA1, 0x01,             /* Collection (Application) */
     0x85, REPORTID_MOUSE,
     0x09, 0x01,             /*   Usage (Pointer) */
     0xA1, 0x00,             /*   Collection (Physical) */
-    0x05, 0x09, 0x19, 0x01, 0x29, 0x01,                     /* Button 1 */
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
-    0x75, 0x07, 0x95, 0x01, 0x81, 0x03,                     /* padding */
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x02,                     /* Buttons 1, 2 */
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
+    0x75, 0x06, 0x95, 0x01, 0x81, 0x03,                     /* padding */
     0x05, 0x01, 0x75, 0x10, 0x95, 0x01, 0x35, 0x00,
     0x26, LE16(MAXX), 0x46, LE16(MAXX), 0x09, 0x30, 0x81, 0x02,
     0x26, LE16(MAXY), 0x46, LE16(MAXY), 0x09, 0x31, 0x81, 0x02,
     0xC0,
+    0xC0,
+
+    0x05, 0x0C,             /* Usage Page (Consumer) */
+    0x09, 0x01,             /* Usage (Consumer Control) */
+    0xA1, 0x01,
+    0x85, REPORTID_CONSUMER,
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01,
+    0x0A, 0x24, 0x02,       /*   Usage (AC Back) */
+    0x81, 0x02,
+    0x95, 0x07, 0x81, 0x03,
     0xC0
 };
 
@@ -292,6 +318,21 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
         }
         LogPrint("input mode: %s\n", Ctx->MouseMode ? "mouse (C:\\touch.mouse)" : "touch");
     }
+    {
+        UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\gestures.off");
+        OBJECT_ATTRIBUTES oa;
+        IO_STATUS_BLOCK iosb;
+        HANDLE h;
+        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        Ctx->GesturesOn = TRUE;
+        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
+            ZwClose(h);
+            Ctx->GesturesOn = FALSE;
+        }
+        LogPrint("gestures: %s\n", Ctx->GesturesOn ? "on" : "off (C:\\spes\\gestures.off)");
+    }
 
     Ctx->HwReady = TRUE;
     return STATUS_SUCCESS;
@@ -344,12 +385,186 @@ static VOID MouseReport(PDEVICE_CONTEXT Ctx)
     }
 }
 
+/* ---- Gestures --------------------------------------------------------------- */
+
+static VOID Submit(PDEVICE_CONTEXT Ctx, UCHAR Id, PVOID Report, ULONG Len)
+{
+    HID_XFER_PACKET pkt;
+
+    pkt.reportBuffer = (PUCHAR)Report;
+    pkt.reportBufferLen = Len;
+    pkt.reportId = Id;
+    VhfReadReportSubmit(Ctx->Vhf, &pkt);
+}
+
+static VOID SendBack(PDEVICE_CONTEXT Ctx)
+{
+    UCHAR r[2] = { REPORTID_CONSUMER, 1 };
+
+    Submit(Ctx, REPORTID_CONSUMER, r, sizeof(r));
+    SleepMs(15);
+    r[1] = 0;
+    Submit(Ctx, REPORTID_CONSUMER, r, sizeof(r));
+    LogPrint("gesture: back\n");
+}
+
+static VOID SendRightClick(PDEVICE_CONTEXT Ctx, USHORT X, USHORT Y)
+{
+    MOUSE_REPORT m;
+
+    m.ReportId = REPORTID_MOUSE;
+    m.Buttons = 0;
+    m.X = X;
+    m.Y = Y;
+    Submit(Ctx, REPORTID_MOUSE, &m, sizeof(m));
+    SleepMs(15);
+    m.Buttons = 2;
+    Submit(Ctx, REPORTID_MOUSE, &m, sizeof(m));
+    SleepMs(30);
+    m.Buttons = 0;
+    Submit(Ctx, REPORTID_MOUSE, &m, sizeof(m));
+    LogPrint("gesture: right click x=%u y=%u\n", X, Y);
+}
+
+static VOID DropFinger(TOUCH_REPORT *Rpt, ULONG Index)
+{
+    Rpt->Count--;
+    if (Index < Rpt->Count) {
+        RtlMoveMemory(&Rpt->Finger[Index], &Rpt->Finger[Index + 1], (Rpt->Count - Index) * sizeof(Rpt->Finger[0]));
+    }
+    RtlZeroMemory(&Rpt->Finger[Rpt->Count], sizeof(Rpt->Finger[0]));
+}
+
+/*
+ * Looks at one frame before Windows gets it; may take contacts out of it. Old / New = contacts down in the last / this frame.
+ * Edge: the contact is held back until it is clear what it is, then swallowed (back), replayed (tap) or passed on (scrolling).
+ * Two-finger tap: both contacts are passed on at once so that pinch and scroll do not lag; when the tap is recognized they are
+ * cancelled with Confidence = 0, so no left click comes out of them.
+ */
+static VOID Gestures(PDEVICE_CONTEXT Ctx, TOUCH_REPORT *Rpt, USHORT Old, USHORT New, ULONGLONG Now)
+{
+    GESTURE *g = &Ctx->Gesture;
+    ULONG i, dx, dy;
+
+    if (g->Swallow) {                                   /* rest of a finished gesture, until every finger is up */
+        Rpt->Count = 0;
+        if (New == 0) {
+            g->Swallow = FALSE;
+        }
+        return;
+    }
+
+    /* two-finger tap */
+    if (Old == 0 && New != 0) {
+        g->TapStart = Now;
+        g->TapIds = 0;
+        g->TapOk = TRUE;
+    }
+    for (i = 0; g->TapOk && i < Rpt->Count; i++) {
+        TOUCH_FINGER *f = &Rpt->Finger[i];
+        if (!(f->Tip & FINGER_TIP)) {
+            continue;
+        }
+        if (!(g->TapIds & (1u << f->Id))) {
+            g->TapIds |= (USHORT)(1u << f->Id);
+            g->TapX[f->Id] = f->X;
+            g->TapY[f->Id] = f->Y;
+        }
+        dx = f->X > g->TapX[f->Id] ? f->X - g->TapX[f->Id] : g->TapX[f->Id] - f->X;
+        dy = f->Y > g->TapY[f->Id] ? f->Y - g->TapY[f->Id] : g->TapY[f->Id] - f->Y;
+        if (dx > TAP_SLOP || dy > TAP_SLOP || Now - g->TapStart > TAP_TIME) {
+            g->TapOk = FALSE;
+        }
+    }
+    if (g->TapOk && (Old & ~New) != 0) {                /* the first finger lifts */
+        ULONG n = 0, sx = 0, sy = 0;
+        for (i = 0; i < TS_MAX_CONTACTS; i++) {
+            if (g->TapIds & (1u << i)) {
+                n++;
+                sx += g->TapX[i];
+                sy += g->TapY[i];
+            }
+        }
+        g->TapOk = FALSE;
+        if (n == 2 && Now - g->TapStart <= TAP_TIME) {
+            TOUCH_REPORT c = *Rpt;
+            for (i = 0; i < c.Count; i++) {
+                c.Finger[i].Tip = FINGER_TIP;           /* still down, but not meant */
+            }
+            if (c.Count != 0 && g->EdgeState == EDGE_NONE) {
+                Submit(Ctx, REPORTID_TOUCH, &c, sizeof(c));
+                SleepMs(8);
+                for (i = 0; i < c.Count; i++) {
+                    c.Finger[i].Tip = 0;
+                }
+                c.ScanTime = (USHORT)(c.ScanTime + 80);
+                Submit(Ctx, REPORTID_TOUCH, &c, sizeof(c));
+                SleepMs(15);
+            }
+            Rpt->Count = 0;
+            g->EdgeState = EDGE_NONE;
+            g->Swallow = New != 0;
+            SendRightClick(Ctx, (USHORT)(sx / 2), (USHORT)(sy / 2));
+            return;
+        }
+    }
+
+    /* back from the left edge: only a single finger */
+    for (i = 0; i < Rpt->Count; i++) {
+        TOUCH_FINGER *f = &Rpt->Finger[i];
+        if (g->EdgeState == EDGE_NONE) {
+            if (Old == 0 && New == (1u << f->Id) && (f->Tip & FINGER_TIP) && f->X < EDGE_ZONE) {
+                g->EdgeState = EDGE_HELD;
+                g->EdgeId = f->Id;
+                g->EdgeX = f->X;
+                g->EdgeY = f->Y;
+                g->EdgeStart = Now;
+                DropFinger(Rpt, i);
+            }
+            return;
+        }
+        if (f->Id != g->EdgeId) {
+            continue;
+        }
+        dx = f->X > g->EdgeX ? f->X - g->EdgeX : 0;
+        dy = f->Y > g->EdgeY ? f->Y - g->EdgeY : g->EdgeY - f->Y;
+        if (f->Tip & FINGER_TIP) {
+            if (dx > EDGE_SWIPE) {
+                g->EdgeState = EDGE_BACK;
+            } else if (g->EdgeState == EDGE_BACK && dx < EDGE_RETURN) {
+                g->EdgeState = EDGE_CANCELLED;
+            } else if (g->EdgeState == EDGE_HELD &&
+                       ((dy > EDGE_SLOP && dy > dx) || Now - g->EdgeStart > EDGE_HOLD || New != (1u << f->Id))) {
+                g->EdgeState = EDGE_NONE;               /* a normal touch: Windows sees it from here on */
+                return;
+            }
+            DropFinger(Rpt, i);
+            return;
+        }
+        if (g->EdgeState == EDGE_HELD) {                /* a tap: give Windows the touch-down it has not seen */
+            TOUCH_REPORT d = *Rpt;
+            d.Finger[i].Tip = FINGER_TIP | FINGER_CONF;
+            Submit(Ctx, REPORTID_TOUCH, &d, sizeof(d));
+            SleepMs(15);
+            Rpt->ScanTime = (USHORT)(Rpt->ScanTime + 150);
+        } else {
+            BOOLEAN back = g->EdgeState == EDGE_BACK;
+            DropFinger(Rpt, i);
+            if (back) {
+                SendBack(Ctx);
+            }
+        }
+        g->EdgeState = EDGE_NONE;
+        return;
+    }
+}
+
 static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTime)
 {
     TOUCH_REPORT rpt;
     HID_XFER_PACKET pkt;
     ULONG i, n = 0, slots;
-    USHORT mask = 0;
+    USHORT mask = 0, old = Ctx->ActiveMask;
 
     RtlZeroMemory(&rpt, sizeof(rpt));
     rpt.ReportId = REPORTID_TOUCH;
@@ -391,7 +606,7 @@ static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTi
             LogPrint("%s id=%u x=%u y=%u raw=%02x %02x %02x %02x %02x %02x td=%02x\n",
                      event == 1 ? "up  " : "down", id, x, y, p[0], p[1], p[2], p[3], p[4], p[5], Buf[2]);
         }
-        rpt.Finger[n].Tip = down ? 1 : 0;
+        rpt.Finger[n].Tip = (UCHAR)(down ? FINGER_TIP | FINGER_CONF : FINGER_CONF);
         rpt.Finger[n].Id = id;
         rpt.Finger[n].X = (USHORT)min(xf, (ULONG)MAXX);
         rpt.Finger[n].Y = (USHORT)min(yf, (ULONG)MAXY);
@@ -414,7 +629,7 @@ static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTi
             inReport |= (rpt.Finger[j].Id == i);
         }
         if (!inReport) {
-            rpt.Finger[n].Tip = 0;
+            rpt.Finger[n].Tip = FINGER_CONF;
             rpt.Finger[n].Id = (UCHAR)i;
             rpt.Finger[n].X = Ctx->LastX[i];
             rpt.Finger[n].Y = Ctx->LastY[i];
@@ -432,7 +647,10 @@ static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTi
         MouseReport(Ctx);
         return;
     }
-    if (n == 0) {
+    if (Ctx->GesturesOn) {
+        Gestures(Ctx, &rpt, old, mask, ReadTime);
+    }
+    if (rpt.Count == 0) {
         return;
     }
     pkt.reportBuffer = (PUCHAR)&rpt;

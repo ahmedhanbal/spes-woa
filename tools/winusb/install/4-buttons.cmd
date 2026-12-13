@@ -17,7 +17,14 @@ powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0 >> %L% 2>&1
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0 >> %L% 2>&1
 powercfg /setactive SCHEME_CURRENT >> %L% 2>&1
 for %%t in (monitor standby) do for %%p in (ac dc) do powercfg /change %%t-timeout-%%p 0 >> %L% 2>&1
+rem a short press locks Windows: powerlock.exe listens to the button, because the driver cannot press Win+L without looking like
+rem a keyboard (that could stop the touch keyboard from opening by itself)
+md C:\spes\bin 2>nul
+taskkill /f /im powerlock.exe >nul 2>&1
+copy /y winboot\powerlock.exe C:\spes\bin\ >> %L% 2>&1
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" /v SpesPowerLock /t REG_SZ /d C:\spes\bin\powerlock.exe /f >> %L% 2>&1
+explorer.exe C:\spes\bin\powerlock.exe
 echo.
-echo Try the volume buttons.
+echo Try the volume buttons. A short press on the power button locks Windows.
 echo This window closes by itself.
 timeout /t 30 /nobreak >nul
