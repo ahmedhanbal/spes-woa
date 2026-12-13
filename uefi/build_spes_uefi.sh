@@ -17,6 +17,7 @@ apply() { # repo-relative patch, git dir
 apply "$HERE/patches/mu-memorymap-spes.patch" .           # required: reserved AOP/CDSP/TZ/PIL RAM
 apply "$HERE/patches/mu-fat-fixes.patch" Mu_Basecore        # FAT: reject oversized volumes, skip FAT12
 apply "$HERE/patches/mu-spesotg.diff" .                    # SpesOtgDxe in dsc + DXE.inc
+apply "$HERE/patches/mu-spes-xhci.diff" .                     # XhciPciEmulationDxe + XhciDxe in DXE.inc/APRIORI.inc
 
 mkdir -p Platforms/Xiaomi/spesPkg/Drivers/SpesOtgDxe
 cp "$HERE"/SpesOtgDxe/*.{c,h,inf} Platforms/Xiaomi/spesPkg/Drivers/SpesOtgDxe/

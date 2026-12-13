@@ -273,9 +273,9 @@ STATIC VOID TouchInit(VOID)
   EFI_STATUS s;
   UINT8 id = 0;
 
-  /* 1. I2C SDA=6, SCL=7 on WEST (func 1 = qup2) */
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 0, 2, FALSE));
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 0, 2, FALSE));
+  /* 1. I2C SDA=6, SCL=7 on WEST (func 1 = qup2). Use internal pull-up (3) in case VCC_I2C is off */
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 3, 2, FALSE));
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 3, 2, FALSE));
 
   /* 2. IRQ pin 80 on WEST (input with pull-up) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_IRQ), TLMM_CTL (0, 3, 8, FALSE));

@@ -184,9 +184,9 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
              MmioRead32(&Ctx->PinReset.Regs, TLMM_CTL), MmioRead32(&Ctx->PinReset.Regs, TLMM_IO),
              MmioRead32(&Ctx->PinAvdd.Regs, TLMM_CTL), MmioRead32(&Ctx->PinAvdd.Regs, TLMM_IO));
 
-    /* qupv3_se2_i2c_active: gpio6/7 func qup2, 2 mA, no bias */
-    TlmmConfig(&Ctx->PinSda, TS_PIN_I2C_FUNC, TLMM_PULL_NONE, 2, FALSE);
-    TlmmConfig(&Ctx->PinScl, TS_PIN_I2C_FUNC, TLMM_PULL_NONE, 2, FALSE);
+    /* qupv3_se2_i2c_active: gpio6/7 func qup2, 2 mA, internal pull-up since VCC_I2C is off */
+    TlmmConfig(&Ctx->PinSda, TS_PIN_I2C_FUNC, TLMM_PULL_UP, 2, FALSE);
+    TlmmConfig(&Ctx->PinScl, TS_PIN_I2C_FUNC, TLMM_PULL_UP, 2, FALSE);
     /* ts_int_active: gpio80 input, 8 mA, pull-up */
     TlmmConfig(&Ctx->PinIrq, 0, TLMM_PULL_UP, 8, FALSE);
     /* ts_avdd: gpio36 output high */
@@ -210,9 +210,9 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
     /* Reset pulse (ts_reset_active: gpio86 output, pull-up) */
     TlmmSetOutput(&Ctx->PinReset, FALSE);
     TlmmConfig(&Ctx->PinReset, 0, TLMM_PULL_UP, 8, TRUE);
-    SleepMs(20);
+    SleepMs(30);
     TlmmSetOutput(&Ctx->PinReset, TRUE);
-    SleepMs(250);
+    SleepMs(300);
 
     status = GeniI2cReadReg(&Ctx->Bus, TS_I2C_ADDR, FTS_REG_CHIP_ID, &id1, 1);
     LogPrint("chip_id  (0xA3) = %02x status=%08x irq=%08x\n", id1, status, Ctx->Bus.LastIrqStatus);

@@ -1,0 +1,26 @@
+diff --git a/Platforms/Xiaomi/spesPkg/Include/APRIORI.inc b/Platforms/Xiaomi/spesPkg/Include/APRIORI.inc
+index 19ff7f3..11cc35e 100644
+--- a/Platforms/Xiaomi/spesPkg/Include/APRIORI.inc
++++ b/Platforms/Xiaomi/spesPkg/Include/APRIORI.inc
+@@ -66,6 +66,8 @@ APRIORI DXE {
+   INF Binaries/spes/QcomPkg/Drivers/ChargerExDxe/ChargerExDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+ 
++  INF Binaries/generic/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
++  INF Binaries/generic/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+diff --git a/Platforms/Xiaomi/spesPkg/Include/DXE.inc b/Platforms/Xiaomi/spesPkg/Include/DXE.inc
+index b89f3ad..dd98091 100644
+--- a/Platforms/Xiaomi/spesPkg/Include/DXE.inc
++++ b/Platforms/Xiaomi/spesPkg/Include/DXE.inc
+@@ -71,6 +71,8 @@
+   INF Binaries/spes/QcomPkg/Drivers/DDRInfoDxe/DDRInfoDxe.inf
+   INF Binaries/spes/QcomPkg/Drivers/UsbfnDwc3Dxe/UsbfnDwc3Dxe.inf
+ 
++  INF Binaries/generic/QcomPkg/Drivers/XhciPciEmulationDxe/XhciPciEmulationDxe.inf
++  INF Binaries/generic/QcomPkg/Drivers/XhciDxe/XhciDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf

@@ -386,6 +386,89 @@ STATIC BOOLEAN KeyPressed(EFI_INPUT_KEY *Key)
   return gST->ConIn != NULL && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, Key));
 }
 
+
+#define MENU_ROW_LOG  8
+
+/* ---- diagnostics: on-screen log + manual OTG retry ----------------------------- */
+
+STATIC VOID WaitKey(VOID)
+{
+  EFI_INPUT_KEY k;
+
+  while (!KeyPressed (&k)) {
+    gBS->Stall (100 * 1000);
+  }
+}
+
+/* LOG() text is kept in mLog; nothing else shows it, so page it out on the text console */
+STATIC VOID ShowLog(VOID)
+{
+  UINTN  i, col = 0, line = 0, cols = 80, rows = 30, page;
+  CHAR16 b[2] = { 0, 0 };
+
+  gST->ConOut->ClearScreen (gST->ConOut);
+  gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &cols, &rows);
+  page = rows > 8 ? rows - 4 : 20;
+  gST->ConOut->SetCursorPosition (gST->ConOut, 0, MENU_ROW_LOG);
+  for (i = 0; i < mLogLen; i++) {
+    if (mLog[i] == L'\n') {
+      gST->ConOut->OutputString (gST->ConOut, L"\r\n");
+      col = 0;
+      line++;
+    } else {
+      b[0] = mLog[i];
+      gST->ConOut->OutputString (gST->ConOut, b);
+      if (++col >= cols) {
+        col = 0;
+        line++;
+      }
+    }
+    if (line >= page) {
+      ConPrint ("\r\n  -- any key --\r\n");
+      WaitKey ();
+      line = 0;
+    }
+  }
+  ConPrint ("\r\n  -- end of log, any key --\r\n");
+  WaitKey ();
+}
+
+STATIC VOID RetryOtg(VOID)
+{
+#ifdef SPES_CHG_MAX77729
+  UINT8      d3 = 0xFF, ok = 0, cn = 0, d4 = 0;
+  UINTN      i;
+  EFI_STATUS s;
+
+  gST->ConOut->ClearScreen (gST->ConOut);
+  gST->ConOut->SetCursorPosition (gST->ConOut, 0, MENU_ROW_LOG);
+  ConPrint ("  UNPLUG THE PC CABLE, plug the OTG adapter (30 s)\r\n");
+  s = GeniOpen (&gSpesSe1);                   /* the touch page left the engine on SE2 */
+  if (!EFI_ERROR (s)) {
+    for (i = 0; i < 300; i++) {
+      if (!EFI_ERROR (RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS00, &d3)) && ((d3 >> 5) & 3) == 0) {
+        break;
+      }
+      gBS->Stall (100 * 1000);
+    }
+    ConPrint ("  chgin_dtls=%u (0 = no VBUS)\r\n", (d3 >> 5) & 3);
+    s = MaxOtgSet (TRUE);
+    gBS->Stall (200 * 1000);
+    RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &cn);
+    RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS00, &d3);
+    RegRead (MAX_CHG_ADDR, MAX_CHG_INT_OK, &ok);
+    RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS01, &d4);
+    LOG ("retry otg: %r cnfg00=%02x dtls00=%02x int_ok=%02x dtls01=%02x\n", s, cn, d3, ok, d4);
+  }
+  ConPrint ("  otg enable: %r\r\n  cnfg00=%02x (want 0a) dtls00=%02x int_ok=%02x dtls01=%02x\r\n"
+            "  then pick Windows to boot from USB. Any key\r\n", s, cn, d3, ok, d4);
+#else
+  ConPrint ("\r\n  not available in this build. Any key\r\n");
+#endif
+  WaitKey ();
+}
+
+
 /* ---- Boot menu: Vol+/Vol- move, Power (any other key) selects ---------------- */
 
 /*
@@ -394,9 +477,10 @@ STATIC BOOLEAN KeyPressed(EFI_INPUT_KEY *Key)
  * Android is started from the PC with `fastboot set_active a`.
  */
 /* first four = WINRE_* order, so a WinRE-page choice is a menu choice */
-enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_COUNT, MENU_ANDROID = 100, MENU_TWRP };
+enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_LOG, MENU_USB, MENU_COUNT, MENU_ANDROID = 100, MENU_TWRP };
 STATIC CONST CHAR8 *mMenu[MENU_COUNT] = { "Windows", "Windows (no GPU, safe display)", "Fastboot", "Power off",
-                                          "Choose an option... (touch menu, WinRE look)" };
+                                          "Choose an option... (touch menu, WinRE look)",
+                                          "Show log", "USB: unplug PC, enable OTG now" };
 
 /*
  * Layout: slot b boot_b = this UEFI (active by default), slot a = Android + TWRP in
@@ -589,6 +673,15 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
         continue;
       }
     }
+    if (choice == MENU_LOG || choice == MENU_USB) {
+      if (choice == MENU_LOG) {
+        ShowLog ();
+      } else {
+        RetryOtg ();
+      }
+      DisplayBootGraphic (BG_SYSTEM_LOGO);
+      continue;
+    }
     if (choice == MENU_ANDROID || choice == MENU_TWRP) {
       EFI_STATUS st = EFI_ERROR (mAbStatus) ? mAbStatus :
                       !AB_ACTIVE (mAb.AttrB) ? EFI_ALREADY_STARTED : AbSlotRequestA (&mAb);
@@ -626,6 +719,7 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
          */
 #ifdef SPES_CHG_MAX77729
         UINT8 r03 = 0, r0b = 0;
+        GeniOpen (&gSpesSe1);                          /* touch left the engine on SE2 */
         MaxOtgSet (FALSE);
         gBS->Stall (300 * 1000);
         RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS00, &r0b);
