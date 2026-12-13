@@ -67,6 +67,7 @@
     <ClCompile Include="hw.c" />
     <ClCompile Include="log.c" />
     <ClCompile Include="stream.c" />
+    <ClCompile Include="mic.c" />
     <ClCompile Include="ta.c" />
   </ItemGroup>
   <ItemGroup>

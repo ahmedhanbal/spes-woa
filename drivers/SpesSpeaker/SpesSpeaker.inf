@@ -1,5 +1,5 @@
 ;
-; SpesSpeaker: speaker endpoint (ACX render circuit) for Redmi Note 11 (spes / spes).
+; SpesSpeaker: speaker and microphone endpoints (ACX circuits) for Redmi Note 11 (spes / spes).
 ; Root-enumerated: devcon install SpesSpeaker.inf Root\SpesSpeaker
 ;
 [Version]
@@ -59,7 +59,21 @@ HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 ; device (mix) format 48 kHz 16-bit stereo, WAVEFORMATEXTENSIBLE as a VT_BLOB (same blob as SYSVAD)
 HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,FE,FF,02,00,80,BB,00,00,00,EE,02,00,04,00,10,00,16,00,10,00,03,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
 
+[Spk_Device.I.Microphone]
+AddReg=Spk_Microphone.AddReg
+
+[Spk_Microphone.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%MicrophoneName%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+; 48 kHz 16-bit mono
+HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,FE,FF,01,00,80,BB,00,00,00,77,01,00,02,00,10,00,16,00,10,00,04,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
+
 [Spk_Device.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_Microphone%, Spk_Device.I.Microphone
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_Microphone%, Spk_Device.I.Microphone
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Microphone%, Spk_Device.I.Microphone
 AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_Speaker%, Spk_Device.I.Speaker
 AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_Speaker%, Spk_Device.I.Speaker
 AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Speaker%, Spk_Device.I.Speaker
@@ -68,11 +82,14 @@ AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Speaker%, Spk_Device.I.Speaker
 ProviderName = "spes-woa"
 StdMfg = "spes-woa"
 DiskId1 = "SpesSpeaker"
-DeviceDesc = "Redmi Note 11 Speaker"
+DeviceDesc = "Redmi Note 11 Audio"
 SpeakerName = "Speaker"
 KSNAME_Speaker = "Speaker0"
+MicrophoneName = "Microphone"
+KSNAME_Microphone = "Microphone0"
 Proxy.CLSID         = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
 KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_CAPTURE  = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
 KSCATEGORY_REALTIME = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
 KSNODETYPE_ANY      = "{00000000-0000-0000-0000-000000000000}"

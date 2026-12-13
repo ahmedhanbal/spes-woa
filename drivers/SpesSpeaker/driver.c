@@ -1,6 +1,6 @@
 /*
  * SpesSpeaker driver / device: KMDF + ACX 1.0 (Acx01000.sys is in-box on 22621). Root-enumerated
- * (Root\SpesSpeaker), one static render circuit "Speaker0" (matches the INF interface reference).
+ * (Root\SpesSpeaker), static circuits "Speaker0" and "Microphone0" (as the INF interface references).
  */
 #include "tspk.h"
 
@@ -18,6 +18,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
+    HwInit();
     LogPrint("\r\n==== SpesSpeaker " TSPK_VERSION " ====\r\n");
     WDF_DRIVER_CONFIG_INIT(&cfg, SpkEvtDeviceAdd);
     cfg.EvtDriverUnload = SpkEvtDriverUnload;
@@ -72,6 +73,10 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx = SpkGetDevice(device);
     ctx->VolumeLevel = SPK_VOL_DEF;
     ctx->Mute = 0;
+    ctx->MicLevel = MIC_VOL_DEF;
+    ctx->MicMute = 0;
+    ctx->MicCircuit = NULL;
+    HwMicSetVolume(ctx->MicLevel, FALSE);
 
     ACX_DEVICE_CONFIG_INIT(&devCfg);
     status = AcxDeviceInitialize(device, &devCfg);
@@ -85,6 +90,9 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 
     status = SpkCreateRenderCircuit(device, &ctx->Circuit);
     LogPrint("render circuit: %08x\r\n", status);
+    if (NT_SUCCESS(status)) {
+        LogPrint("capture circuit: %08x\r\n", MicCreateCircuit(device, &ctx->MicCircuit));
+    }
     return status;
 }
 
@@ -97,6 +105,13 @@ static NTSTATUS SpkEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMR
     UNREFERENCED_PARAMETER(Translated);
     status = AcxDeviceAddCircuit(Device, ctx->Circuit);
     LogPrint("AcxDeviceAddCircuit: %08x\r\n", status);
+    if (NT_SUCCESS(status) && ctx->MicCircuit != NULL) {
+        NTSTATUS mic = AcxDeviceAddCircuit(Device, ctx->MicCircuit);
+        LogPrint("AcxDeviceAddCircuit microphone: %08x\r\n", mic);
+        if (!NT_SUCCESS(mic)) {
+            ctx->MicCircuit = NULL;
+        }
+    }
     return status;
 }
 
@@ -105,6 +120,9 @@ static NTSTATUS SpkEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(Device);
 
     UNREFERENCED_PARAMETER(Translated);
+    if (ctx->MicCircuit != NULL) {
+        (VOID)AcxDeviceRemoveCircuit(Device, ctx->MicCircuit);
+    }
     if (ctx->Circuit != NULL) {
         (VOID)AcxDeviceRemoveCircuit(Device, ctx->Circuit);
     }

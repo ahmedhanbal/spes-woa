@@ -60,6 +60,17 @@ static LONG     g_Copp = -1;                   /* ADM device id */
 static ULONG    g_SwrId;
 static LONG     g_VolDb = -30;
 static BOOLEAN  g_Mute;
+static KMUTEX   g_HwLock;                      /* speaker and microphone streams come on different threads */
+static UCHAR    g_DigClk, g_AnaClk;            /* WCD937x 0x3409 / 0x3408, shared by both directions */
+
+/* microphone: AMIC1 -> ADC1 -> VA/TX SoundWire port 1 -> TX macro DEC0 -> AFE TX_CODEC_DMA_TX_3 (docs/spes/HANDOFF.md 13) */
+#define AFE_PORT_TX3            0xB037
+#define ASM_PORT_MIC            0x0201          /* session 2, stream 1 */
+#define ASM_OPEN_PUSH_READ      0x00010DDA
+static PULONG   g_MicPosVa;
+static PHYSICAL_ADDRESS g_MicPosPa;
+static BOOLEAN  g_MicPortOn, g_MicAsmOpen, g_MicCodecOn, g_MicRunning, g_MicMute;
+static LONG     g_MicCopp = -1, g_MicDb;
 
 /* ---------------- small helpers ---------------- */
 
@@ -71,7 +82,7 @@ static VOID SwrWr(ULONGLONG Master, ULONG Dev, ULONG Reg, ULONG Val)
 }
 
 /* One AFE parameter (in band). The newer packet with instance ids first, the older one if the firmware refuses it. */
-static NTSTATUS AfeParam(BOOLEAN Port, ULONG Module, ULONG Param, const ULONG *Data, ULONG N)
+static NTSTATUS AfeParam(USHORT Port, ULONG Module, ULONG Param, const ULONG *Data, ULONG N)
 {
     static BOOLEAN old;
     ULONG dw[20], k = 0, i;
@@ -79,7 +90,7 @@ static NTSTATUS AfeParam(BOOLEAN Port, ULONG Module, ULONG Param, const ULONG *D
 
     if (!old) {
         if (Port) {
-            dw[k++] = AFE_PORT_RX1;
+            dw[k++] = Port;
         }
         dw[k++] = 0; dw[k++] = 0; dw[k++] = 0;                  /* no shared memory */
         dw[k++] = 16 + 4 * N;
@@ -93,7 +104,7 @@ static NTSTATUS AfeParam(BOOLEAN Port, ULONG Module, ULONG Param, const ULONG *D
         }
     }
     k = 0;
-    dw[k++] = Port ? (AFE_PORT_RX1 | ((12 + 4 * N) << 16)) : 12 + 4 * N;
+    dw[k++] = Port ? (Port | ((12 + 4 * N) << 16)) : 12 + 4 * N;
     dw[k++] = 0; dw[k++] = 0; dw[k++] = 0;
     dw[k++] = Module; dw[k++] = Param; dw[k++] = 4 * N;
     for (i = 0; i < N; i++) {
@@ -171,6 +182,21 @@ static VOID ApplyVolume(VOID)
     }
 }
 
+static VOID Lock(VOID)
+{
+    KeWaitForSingleObject(&g_HwLock, Executive, KernelMode, FALSE, NULL);
+}
+
+static VOID Unlock(VOID)
+{
+    KeReleaseMutex(&g_HwLock, FALSE);
+}
+
+VOID HwInit(VOID)
+{
+    KeInitializeMutex(&g_HwLock, 0);
+}
+
 /* ---------------- codec bring-up (once per boot) ---------------- */
 
 static NTSTATUS CodecBringUp(VOID)
@@ -190,7 +216,7 @@ static NTSTATUS CodecBringUp(VOID)
     LogPrint("bring-up: codec power vote %08x, reply %08x handle %x\r\n", status, op, rsp[0]);
     for (i = 0; i < 2 && NT_SUCCESS(status); i++) {
         dw[0] = 1; dw[1] = 0x30C + i; dw[2] = 19200000; dw[3] = 1; dw[4] = 1;   /* version, id, Hz, attr 1 | root 0, on */
-        status = AfeParam(FALSE, 0x0001028F, 0x00010290, dw, 5);
+        status = AfeParam(0, 0x0001028F, 0x00010290, dw, 5);
     }
     LogPrint("bring-up: votes/clocks %08x\r\n", status);
     if (!NT_SUCCESS(status)) {
@@ -247,6 +273,13 @@ static NTSTATUS CodecBringUp(VOID)
     SwrWr(VA_SWR, 1, 0x3408, 0x07); SwrWr(VA_SWR, 1, 0x3409, 0x0C); SwrWr(VA_SWR, 1, 0x344F, 0x01);
     SwrWr(VA_SWR, 1, 0x3009, 0x0C); SwrWr(VA_SWR, 1, 0x300A, 0x40); SwrWr(VA_SWR, 1, 0x300B, 0x12);
     SwrWr(VA_SWR, 1, 0x3008, 0x41); SwrWr(VA_SWR, 1, 0x3008, 0xC1);
+    g_AnaClk = 0x07;
+    g_DigClk = 0x0C;
+    /* bolero 2.1 (va_macro_init, tx_macro_init): without the 0xCC the TX macro gets only zeros from the SoundWire microphones */
+    for (i = 0; i < 3; i++) {
+        TaWr(VA_MACRO + 0xD0 + 4 * i, 0xCC);
+    }
+    TaWr(VA_MACRO + 0xDC, 0x0A);
     g_CodecUp = TRUE;
     g_EarUp = FALSE;
     ApplyVolume();
@@ -303,7 +336,7 @@ static VOID PortsAndPa(VOID)
 /* EAR output. On: only while RX0 runs (muted is fine), see the top of the file. Class AB like "RX HPH Mode" on the phone. */
 static VOID EarPa(BOOLEAN On)
 {
-    static const ULONG dac[][2] = { { 0x3465, 0x00 }, { 0x3450, 0x00 }, { 0x344E, 0x04 }, { 0x3409, 0x0D }, { 0x30A4, 0x4A },
+    static const ULONG dac[][2] = { { 0x3465, 0x00 }, { 0x3450, 0x00 }, { 0x344E, 0x04 }, { 0x30A4, 0x4A },
                                     { 0x30A8, 0x7F }, { 0x3099, 0x02 }, { 0x30C7, 0xAA }, { 0x3098, 0x3A }, { 0x300B, 0x92 } };
     ULONG i;
 
@@ -312,6 +345,8 @@ static VOID EarPa(BOOLEAN On)
         return;
     }
     if (!g_EarUp) {
+        g_DigClk |= 0x01;
+        SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
         for (i = 0; i < ARRAYSIZE(dac); i++) {
             SwrWr(VA_SWR, 1, dac[i][0], dac[i][1]);
         }
@@ -383,11 +418,11 @@ static VOID DspClose(VOID)
 }
 
 /* struct asm_stream_cmd_open_shared_io, 16-bit PCM, no post processing */
-static NTSTATUS AsmOpen(PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+static NTSTATUS AsmOpen(USHORT Asm, ULONG Opcode, PHYSICAL_ADDRESS PosPa, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels,
+                        ULONG Rate)
 {
-    ULONG dw[25], k = 0, ring = (ULONG)RingPa.QuadPart, pos = (ULONG)g_PosPa.QuadPart;
+    ULONG dw[25], k = 0, ring = (ULONG)RingPa.QuadPart, pos = (ULONG)PosPa.QuadPart;
     const ULONG pool = 3 | (1u << 16);          /* SHMEM8_4K pool, one region */
-    NTSTATUS status;
 
     dw[k++] = 1u << 29;                         /* low latency */
     dw[k++] = 0 | (16u << 16);                  /* device matrix, 16-bit topology */
@@ -403,25 +438,23 @@ static NTSTATUS AsmOpen(PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels
     dw[k++] = 0;
     dw[k++] = pos;  dw[k++] = 1;  dw[k++] = PAGE_SIZE;
     dw[k++] = ring; dw[k++] = 1;  dw[k++] = (RingBytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    status = TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_OPEN_PULL_WRITE, dw, k, NULL, NULL, 0, 2000);
-    g_AsmOpen = NT_SUCCESS(status);
-    return status;
+    return TaApr(SVC_ASM, Asm, Asm, Opcode, dw, k, NULL, NULL, 0, 2000);
 }
 
 /* ADM device (copp) on the port and the route session -> device */
-static NTSTATUS AdmOpen(ULONG Channels, ULONG Rate)
+static NTSTATUS AdmOpen(USHORT Port, USHORT Asm, BOOLEAN Record, ULONG Channels, ULONG Rate, LONG *Copp)
 {
     ULONG dw[7], op = 0, rsp[2] = { 0 };
     NTSTATUS status;
 
-    dw[0] = 0x2000 | (1u << 16);                /* low latency, playback */
+    dw[0] = 0x2000 | ((Record ? 2u : 1u) << 16);   /* low latency; 1 playback, 2 live record */
     dw[1] = 0x00010312;                         /* NULL_COPP_TOPOLOGY */
-    dw[2] = AFE_PORT_RX1 | (0xFFFFu << 16);     /* endpoint 1, no endpoint 2 */
+    dw[2] = Port | (0xFFFFu << 16);     /* endpoint 1, no endpoint 2 */
     dw[3] = 0xFFFF;                             /* no endpoint 3, uncompressed */
     dw[4] = Channels | (16u << 16);
     dw[5] = Rate;
     dw[6] = Channels == 2 ? (1 | (2u << 8)) : 3;
-    status = TaApr(SVC_ADM, AFE_PORT_RX1, AFE_PORT_RX1, ADM_OPEN_V8, dw, 7, &op, rsp, 2, 2000);
+    status = TaApr(SVC_ADM, Port, Port, ADM_OPEN_V8, dw, 7, &op, rsp, 2, 2000);
     if (NT_SUCCESS(status) && (op != ADM_OPEN_V8_RSP || rsp[0] != 0)) {
         LogPrint("adm open: reply %08x status %u\r\n", op, rsp[0]);
         status = STATUS_UNSUCCESSFUL;
@@ -429,15 +462,15 @@ static NTSTATUS AdmOpen(ULONG Channels, ULONG Rate)
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    g_Copp = (LONG)(rsp[1] & 0xFFFF);
-    dw[0] = 0;                                  /* audio RX matrix */
+    *Copp = (LONG)(rsp[1] & 0xFFFF);
+    dw[0] = Record ? 1 : 0;                     /* audio TX / RX matrix */
     dw[1] = 1;                                  /* sessions */
-    dw[2] = (ASM_PORT >> 8) | (1u << 16);       /* session id, one device */
-    dw[3] = (ULONG)g_Copp;
+    dw[2] = (Asm >> 8) | (1u << 16);       /* session id, one device */
+    dw[3] = (ULONG)*Copp;
     return TaApr(SVC_ADM, 0, 0, ADM_MATRIX_MAP_V5, dw, 4, NULL, NULL, 0, 1000);
 }
 
-NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+static NTSTATUS StreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
 {
     ULONG dw[4], port = AFE_PORT_RX1;
     PHYSICAL_ADDRESS lo, hi, bound;
@@ -469,7 +502,7 @@ NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBy
     TaWr(RX_MACRO + 0x190, Channels == 2 ? 8 : 7);
     dw[0] = 1; dw[1] = Rate; dw[2] = 16; dw[3] = Channels | ((Channels == 2 ? 3u : 1u) << 16);   /* 16-bit linear */
     step = "port config";
-    status = AfeParam(TRUE, 0x0001020C, 0x000102B8, dw, 4);
+    status = AfeParam(AFE_PORT_RX1, 0x0001020C, 0x000102B8, dw, 4);
     if (NT_SUCCESS(status)) {
         step = "port start";
         status = TaApr(SVC_AFE, 0, 0, AFE_PORT_START, &port, 1, NULL, NULL, 0, 1000);
@@ -477,11 +510,12 @@ NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBy
     }
     if (NT_SUCCESS(status)) {
         step = "stream open";
-        status = AsmOpen(RingPa, RingBytes, Channels, Rate);
+        status = AsmOpen(ASM_PORT, ASM_OPEN_PULL_WRITE, g_PosPa, RingPa, RingBytes, Channels, Rate);
+        g_AsmOpen = NT_SUCCESS(status);
     }
     if (NT_SUCCESS(status)) {
         step = "device open / routing";
-        status = AdmOpen(Channels, Rate);
+        status = AdmOpen(AFE_PORT_RX1, ASM_PORT, FALSE, Channels, Rate, &g_Copp);
     }
     g_Stopped = FALSE;
     LogPrint("hw prepare: ring %llx + %x, %u ch: %08x at %s (copp %d)\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes,
@@ -492,7 +526,7 @@ NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBy
     return status;
 }
 
-NTSTATUS HwStreamRun(WDFDEVICE Device)
+static NTSTATUS StreamRun(WDFDEVICE Device)
 {
     static const ULONG now[3] = { 0, 0, 0 };
     NTSTATUS status;
@@ -522,7 +556,7 @@ NTSTATUS HwStreamRun(WDFDEVICE Device)
     return status;
 }
 
-NTSTATUS HwStreamPause(WDFDEVICE Device)
+static NTSTATUS StreamPause(WDFDEVICE Device)
 {
     UNREFERENCED_PARAMETER(Device);
     if (!g_Running) {
@@ -539,13 +573,232 @@ NTSTATUS HwStreamPause(WDFDEVICE Device)
     return STATUS_SUCCESS;
 }
 
+NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+{
+    NTSTATUS status;
+
+    Lock();
+    status = StreamPrepare(Device, RingPa, RingBytes, Channels, Rate);
+    Unlock();
+    return status;
+}
+
+NTSTATUS HwStreamRun(WDFDEVICE Device)
+{
+    NTSTATUS status;
+
+    Lock();
+    status = StreamRun(Device);
+    Unlock();
+    return status;
+}
+
+NTSTATUS HwStreamPause(WDFDEVICE Device)
+{
+    NTSTATUS status;
+
+    Lock();
+    status = StreamPause(Device);
+    Unlock();
+    return status;
+}
+
 VOID HwStreamRelease(WDFDEVICE Device)
 {
+    Lock();
     if (g_Running) {
-        (VOID)HwStreamPause(Device);
+        (VOID)StreamPause(Device);
     }
     DspClose();
     LogPrint("hw release\r\n");
+    Unlock();
+}
+
+/* ---------------- microphone ---------------- */
+
+static VOID MicPath(BOOLEAN Unmuted)                        /* decimator 0 at 48 kHz, clocked; bit 4 = mute */
+{
+    TaWr(TX_MACRO + 0x400, Unmuted && !g_MicMute ? 0x24 : 0x34);
+}
+
+VOID HwMicSetVolume(LONG Level, BOOLEAN Mute)
+{
+    g_MicDb = Level / 65536;
+    g_MicMute = Mute;
+    if (g_MicCodecOn) {
+        TaWr(TX_MACRO + 0x40C, (ULONG)g_MicDb & 0xFF);
+        MicPath(g_MicRunning);
+    }
+}
+
+static VOID MicCodec(BOOLEAN On)
+{
+    /* microphone supply 1 at 2.7 V, request, ADC 1 with its highest gain (20 steps of 1.5 dB; Android uses 12 and boosts later) */
+    static const ULONG on[][2] = { { 0x306B, 0xFA }, { 0x306C, 0x01 }, { 0x3022, 0x62 }, { 0x3457, 0x02 }, { 0x300F, 0x40 },
+                                   { 0x3011, 0x40 }, { 0x300E, 0xB4 }, { 0x300F, 0x00 }, { 0x300F, 0x80 }, { 0x3010, 0xA0 } };
+    static const ULONG off[][2] = { { 0x130, 0 }, { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 } };
+    static const ULONG port[][2] = { { 0x132, 3 }, { 0x134, 1 }, { 0x135, 0 }, { 0x138, 0 }, { 0x130, 1 } };
+    ULONG i;
+
+    if (On) {
+        g_MicCodecOn = TRUE;
+        g_DigClk |= 0xF0;
+        g_AnaClk |= 0x18;
+        SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
+        SwrWr(VA_SWR, 1, 0x3408, g_AnaClk);
+        for (i = 0; i < ARRAYSIZE(on); i++) {
+            SwrWr(VA_SWR, 1, on[i][0], on[i][1]);
+        }
+        TaWr(VA_SWR + 0x1164, 0x01000103); TaWr(VA_SWR + 0x1168, 0); TaWr(VA_SWR + 0x1174, 0);
+        for (i = 0; i < ARRAYSIZE(port); i++) {
+            SwrWr(VA_SWR, 1, port[i][0], port[i][1]);
+        }
+        TaWr(VA_SWR + 0x105C, 0x5000F);
+        TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | 0x70);     /* bank 1, 16 columns */
+        TaSleep(5);
+        TaWr(TX_MACRO + 0x104, 1); TaWr(TX_MACRO + 0x100, 1);       /* DEC0 <- SWR_MIC0 */
+        TaWr(TX_MACRO + 0x42C, 0x0A);
+        TaWr(TX_MACRO + 0x400, 0x14);
+        MicPath(FALSE);
+        TaWr(TX_MACRO + 0x404, 0x30);                               /* high pass 75 Hz */
+        TaWr(TX_MACRO + 0x418, 2); TaWr(TX_MACRO + 0x418, 1);       /* bit 0 must stay set, else the output is held at 0 */
+        TaSleep(6);
+        TaWr(TX_MACRO + 0x40C, (ULONG)g_MicDb & 0xFF);
+        return;
+    }
+    if (!g_MicCodecOn) {
+        return;
+    }
+    g_MicCodecOn = FALSE;
+    TaWr(TX_MACRO + 0x400, 0x04);
+    TaWr(TX_MACRO + 0x100, 0); TaWr(TX_MACRO + 0x104, 0);
+    for (i = 0; i < ARRAYSIZE(off); i++) {
+        SwrWr(VA_SWR, 1, off[i][0], off[i][1]);
+    }
+    TaWr(VA_SWR + 0x1164, 0);
+    g_DigClk &= 0x0F;
+    g_AnaClk &= 0x07;
+    SwrWr(VA_SWR, 1, 0x3408, g_AnaClk);
+    SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
+}
+
+static VOID MicClose(VOID)
+{
+    ULONG port = AFE_PORT_TX3;
+
+    g_MicRunning = FALSE;
+    if (g_MicAsmOpen) {
+        (VOID)TaApr(SVC_ASM, ASM_PORT_MIC, ASM_PORT_MIC, ASM_CLOSE, NULL, 0, NULL, NULL, 0, 1000);
+        g_MicAsmOpen = FALSE;
+    }
+    if (g_MicCopp >= 0) {
+        (VOID)TaApr(SVC_ADM, AFE_PORT_TX3, (USHORT)g_MicCopp, ADM_CLOSE_V5, NULL, 0, NULL, NULL, 0, 1000);
+        g_MicCopp = -1;
+    }
+    if (g_MicPortOn) {
+        (VOID)TaApr(SVC_AFE, 0, 0, AFE_PORT_STOP, &port, 1, NULL, NULL, 0, 1000);
+        g_MicPortOn = FALSE;
+    }
+    MicCodec(FALSE);
+}
+
+NTSTATUS HwMicPrepare(PHYSICAL_ADDRESS RingPa, ULONG RingBytes)
+{
+    ULONG dw[4], port = AFE_PORT_TX3;
+    PHYSICAL_ADDRESS lo, hi, bound;
+    PCSTR step = "codec";
+    NTSTATUS status = STATUS_SUCCESS;
+
+    Lock();
+    if (!g_CodecUp) {
+        status = CodecBringUp();
+    }
+    if (NT_SUCCESS(status) && g_MicPosVa == NULL) {
+        lo.QuadPart = 0; hi.QuadPart = 0xEFFFFFFF; bound.QuadPart = 0;
+        g_MicPosVa = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bound, MmNonCached);
+        if (g_MicPosVa == NULL) {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+        } else {
+            g_MicPosPa = MmGetPhysicalAddress(g_MicPosVa);
+        }
+    }
+    if (NT_SUCCESS(status)) {
+        MicClose();
+        RtlZeroMemory(g_MicPosVa, PAGE_SIZE);
+        MicCodec(TRUE);
+        step = "port config";
+        dw[0] = 1; dw[1] = 48000; dw[2] = 16; dw[3] = 1 | (1u << 16);       /* one channel, DEC0 */
+        status = AfeParam(AFE_PORT_TX3, 0x0001020C, 0x000102B8, dw, 4);
+    }
+    if (NT_SUCCESS(status)) {
+        step = "port start";
+        status = TaApr(SVC_AFE, 0, 0, AFE_PORT_START, &port, 1, NULL, NULL, 0, 1000);
+        g_MicPortOn = NT_SUCCESS(status);
+    }
+    if (NT_SUCCESS(status)) {
+        step = "stream open";
+        status = AsmOpen(ASM_PORT_MIC, ASM_OPEN_PUSH_READ, g_MicPosPa, RingPa, RingBytes, 1, 48000);
+        g_MicAsmOpen = NT_SUCCESS(status);
+    }
+    if (NT_SUCCESS(status)) {
+        step = "device open / routing";
+        status = AdmOpen(AFE_PORT_TX3, ASM_PORT_MIC, TRUE, 1, 48000, &g_MicCopp);
+    }
+    LogPrint("mic prepare: ring %llx + %x: %08x at %s\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes, status,
+             NT_SUCCESS(status) ? "end" : step);
+    if (!NT_SUCCESS(status)) {
+        MicClose();
+    }
+    Unlock();
+    return status;
+}
+
+NTSTATUS HwMicRun(VOID)
+{
+    static const ULONG now[3] = { 0, 0, 0 };
+    NTSTATUS status = STATUS_DEVICE_NOT_READY;
+
+    Lock();
+    if (g_MicAsmOpen && g_MicCopp >= 0) {
+        status = TaApr(SVC_ASM, ASM_PORT_MIC, ASM_PORT_MIC, ASM_RUN_V2, now, 3, NULL, NULL, 0, 1000);
+        if (NT_SUCCESS(status)) {
+            TaSleep(60);                        /* the filter settles while muted, else recordings start with a thump */
+            g_MicRunning = TRUE;
+            MicPath(TRUE);
+        }
+    }
+    LogPrint("mic hw run: %08x, gain %d dB%s\r\n", status, g_MicDb, g_MicMute ? " (muted)" : "");
+    Unlock();
+    return status;
+}
+
+VOID HwMicPause(VOID)
+{
+    Lock();
+    if (g_MicRunning) {
+        g_MicRunning = FALSE;
+        MicPath(FALSE);
+        (VOID)TaApr(SVC_ASM, ASM_PORT_MIC, ASM_PORT_MIC, ASM_PAUSE, NULL, 0, NULL, NULL, 0, 1000);
+    }
+    Unlock();
+}
+
+VOID HwMicRelease(VOID)
+{
+    Lock();
+    MicClose();
+    LogPrint("mic off\r\n");
+    Unlock();
+}
+
+BOOLEAN HwMicPosition(ULONG *ByteIndex)
+{
+    if (!g_MicRunning || g_MicPosVa == NULL) {
+        *ByteIndex = 0;
+        return FALSE;
+    }
+    *ByteIndex = ((volatile ULONG *)g_MicPosVa)[1];
+    return TRUE;
 }
 
 BOOLEAN HwReadPosition(ULONG *ByteIndex)

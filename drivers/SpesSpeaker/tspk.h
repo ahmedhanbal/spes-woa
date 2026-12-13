@@ -17,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v1.3 (spes: APR, aw87559)"
+#define TSPK_VERSION   "v1.4 (spes: APR, aw87559, microphone)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */
@@ -39,8 +39,19 @@ typedef struct {
     LONG        VolumeLevel;           /* 1/65536 dB */
     ULONG       Mute;
     BOOLEAN     CodecUp;               /* codec bring-up done once (hw.c) */
+    ACXCIRCUIT  MicCircuit;            /* NULL when it could not be created: the speakers work without it */
+    LONG        MicLevel;
+    ULONG       MicMute;
 } SPK_DEVICE_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SPK_DEVICE_CONTEXT, SpkGetDevice)
+
+/* ---- mic.c ---- */
+NTSTATUS MicCreateCircuit(_In_ WDFDEVICE Device, _Out_ ACXCIRCUIT *Circuit);
+
+/* digital gain after the 30 dB analog gain of the ADC: the raw signal of a voice is only about 2 % of full scale */
+#define MIC_VOL_MIN    (-30L * 65536)
+#define MIC_VOL_MAX    (24L * 65536)
+#define MIC_VOL_DEF    (12L * 65536)
 
 /* ---- stream.c ---- */
 NTSTATUS SpkCreateStream(_In_ WDFDEVICE Device, _In_ ACXCIRCUIT Circuit, _In_ ACXPIN Pin,
@@ -53,4 +64,11 @@ NTSTATUS HwStreamRun(_In_ WDFDEVICE Device);
 NTSTATUS HwStreamPause(_In_ WDFDEVICE Device);
 VOID     HwStreamRelease(_In_ WDFDEVICE Device);
 BOOLEAN  HwReadPosition(_Out_ ULONG *ByteIndex);   /* read index in the ring, FALSE if unknown */
+VOID     HwInit(VOID);
+NTSTATUS HwMicPrepare(_In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes);
+NTSTATUS HwMicRun(VOID);
+VOID     HwMicPause(VOID);
+VOID     HwMicRelease(VOID);
+BOOLEAN  HwMicPosition(_Out_ ULONG *ByteIndex);    /* write index in the ring */
+VOID     HwMicSetVolume(_In_ LONG Level, _In_ BOOLEAN Mute);
 VOID     HwSetVolume(_In_ WDFDEVICE Device, _In_ LONG Level, _In_ BOOLEAN Mute);
