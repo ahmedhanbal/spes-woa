@@ -96,7 +96,10 @@ static class M {
           for (int i = 24; i + 1 < 24 + len; i += 2) { int v = BitConverter.ToInt16(d, i); sum += (double)v * v; dc += v; cnt++; if (Math.Abs(v) > pk) pk = Math.Abs(v); if (v == 0) zero++; } n += len; last = (last + len) % RING; }
         if (w.ElapsedMilliseconds / 500 > slot) { slot++; if (cnt > 0) Console.WriteLine("  {0,4:n1} s: {1} samples, rms {2:n1} peak {3} dc {4:n1} zeros {5}%", slot / 2.0, cnt, Math.Sqrt(sum / cnt), pk, dc / cnt, 100L * zero / cnt); else Console.WriteLine("  {0,4:n1} s: no new data", slot / 2.0); sum = dc = 0; cnt = pk = zero = 0; } }
       Console.WriteLine("{0} bytes in {1} ms", n, w.ElapsedMilliseconds);
-      if (file != null) { var d = pcm.ToArray(); using (var f = new BinaryWriter(File.Create(file))) { f.Write(new[] { 'R','I','F','F' }); f.Write(36 + d.Length); f.Write(new[] { 'W','A','V','E','f','m','t',' ' }); f.Write(16); f.Write((short)1); f.Write((short)1); f.Write((int)RATE); f.Write((int)RATE * 2); f.Write((short)2); f.Write((short)16); f.Write(new[] { 'd','a','t','a' }); f.Write(d.Length); f.Write(d); } Console.WriteLine("saved " + file); }
+      if (file != null) { var d = pcm.ToArray(); using (var f = new BinaryWriter(File.Create(file))) { f.Write(new[] { 'R','I','F','F' }); f.Write(36 + d.Length); f.Write(new[] { 'W','A','V','E','f','m','t',' ' }); f.Write(16); f.Write((short)1); f.Write((short)1); f.Write((int)RATE); f.Write((int)RATE * 2); f.Write((short)2); f.Write((short)16); f.Write(new[] { 'd','a','t','a' }); f.Write(d.Length); f.Write(d); } Console.WriteLine("saved " + file);
+        // a louder copy for listening: peak at 70 %, at most 30 x
+        int top = 1; for (int i = 4800; i + 1 < d.Length; i += 2) top = Math.Max(top, Math.Abs((int)BitConverter.ToInt16(d, i))); double g = Math.Max(1, Math.Min(30, 22900.0 / top)); var all = File.ReadAllBytes(file);
+        for (int i = 44; i + 1 < all.Length; i += 2) BitConverter.GetBytes((short)Math.Max(-32768, Math.Min(32767, BitConverter.ToInt16(all, i) * g))).CopyTo(all, i); File.WriteAllBytes(file.Replace(".wav", "-loud.wav"), all); Console.WriteLine("peak {0}, copy amplified {1:n1} x", top, g); }
     } catch (Exception e) { Console.WriteLine("FAILED: " + e.Message); rc = 2; }
     finally {
       Action<Action> t = x => { try { x(); } catch (Exception e) { Console.WriteLine("  cleanup: " + e.Message); } };

@@ -179,3 +179,5 @@ Storage and boot:
 - Bolero 2.1 only: VA_TOP_CSR_SWR_MIC_CTL0..2 (0x0A7300D0/D4/D8) mask 0xEE must be 0xCC. With the reset value 0xEE every sample is 0
   while the DSP, the DMA and all registers look right. The kernel does this in va_macro_init.
 - In TX_PATH_SEC2 (0x418) bit 0 must be set, otherwise the decimator output is held at 0.
+- Windows endpoint: SpesSpeaker v1.4, `mic.c` (ACX capture circuit "Microphone0"). ADC gain 30 dB plus 12 dB digital by default; the
+  Windows level slider covers -30..+24 dB. Very loud sounds reach full scale at the default.
