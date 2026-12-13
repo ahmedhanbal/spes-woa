@@ -1,9 +1,11 @@
 <#
   Add the missing user to a spes Windows USB drive whose setup finished without one ("Other user" at sign-in). Run elevated.
-    fix-user.ps1 -Out <folder for logs>
+    fix-user.ps1 -Out <folder for logs> [-Replayed <SYSTEM>]
+  If Windows was not shut down completely the script stops and leaves SYSTEM, SYSTEM.LOG1 and SYSTEM.LOG2 in <Out>\hive
+  (reg load refuses them): merge them with hive_replay.py and run again with -Replayed <output>.
   Windows runs adduser.cmd once before the next sign-in screen. Also copies the setup logs to <Out>. Erases nothing.
 #>
-param([Parameter(Mandatory)][string]$Out)
+param([Parameter(Mandatory)][string]$Out, [string]$Replayed)
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Out | Out-Null
 Start-Transcript -Path "$Out\fix-user.log" -Force | Out-Null
@@ -35,21 +37,22 @@ try {
     if (Test-Path "$w\SpesTouch.log") { Copy-Item -Force "$w\SpesTouch.log" $Out }
 
     $cfg = "$w\Windows\System32\config"; $t = Join-Path $env:TEMP 'spes-hive'
-    Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force "$t\new" | Out-Null
+    Remove-Item -Recurse -Force $t -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force "$t\new", "$t\now" | Out-Null
     Robo $cfg $t 'SYSTEM'
     $b = [IO.File]::ReadAllBytes("$t\SYSTEM")
     $cmd = 'cmd.exe /c C:\spes\adduser.cmd'
     if ([BitConverter]::ToUInt32($b, 4) -eq [BitConverter]::ToUInt32($b, 8)) {
         [Off]::Arm("$t\SYSTEM", "$t\new\SYSTEM", $cmd)
     } else {
-        'the registry was not closed cleanly (no proper shutdown): replaying its logs first'
-        foreach ($f in 'SYSTEM', 'SYSTEM.LOG1', 'SYSTEM.LOG2') { Robo $cfg "$t\new" $f }
-        & attrib.exe -s -h "$t\new\*"
-        & reg.exe load HKLM\SPESFIX "$t\new\SYSTEM"; if ($LASTEXITCODE) { throw 'reg load failed' }
-        & reg.exe add HKLM\SPESFIX\Setup /v CmdLine /t REG_SZ /d $cmd /f; $a = $LASTEXITCODE
-        & reg.exe add HKLM\SPESFIX\Setup /v SetupType /t REG_DWORD /d 2 /f; $a += $LASTEXITCODE
-        & reg.exe unload HKLM\SPESFIX; if ($a + $LASTEXITCODE) { throw 'reg add/unload failed' }
-        foreach ($f in 'SYSTEM.LOG1', 'SYSTEM.LOG2') { Remove-Item -Force "$cfg\$f" }        # already replayed
+        $keep = "$Out\hive"; New-Item -ItemType Directory -Force $keep | Out-Null
+        foreach ($f in 'SYSTEM', 'SYSTEM.LOG1', 'SYSTEM.LOG2') { Robo $cfg "$t\now" $f }
+        & attrib.exe -s -h "$t\now\*"
+        if (-not $Replayed) { Copy-Item -Force "$t\now\*" $keep; throw "the registry needs its logs replayed, see $keep" }
+        foreach ($f in 'SYSTEM', 'SYSTEM.LOG1', 'SYSTEM.LOG2') {          # <Replayed> must come from exactly this state
+            if ((Get-FileHash "$t\now\$f").Hash -ne (Get-FileHash "$keep\$f").Hash) { throw "$f changed since it was replayed" }
+        }
+        [Off]::Arm($Replayed, "$t\new\SYSTEM", $cmd)
+        foreach ($f in 'SYSTEM.LOG1', 'SYSTEM.LOG2') { Remove-Item -Force "$cfg\$f" }        # merged into the new SYSTEM
     }
     Copy-Item -Force "$PSScriptRoot\adduser.cmd" "$w\spes\"
     Copy-Item -Force "$t\SYSTEM" "$Out\SYSTEM.before"
