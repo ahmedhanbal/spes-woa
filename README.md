@@ -2,9 +2,11 @@
 
 Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
+> **LLM / new contributor: start with [`docs/spes/LLM_HANDOVER.md`](docs/spes/LLM_HANDOVER.md).** It has the rules, setup for Ubuntu/WSL2, current state (UEFI menu boots; touch and USB host broken) and next steps.
+
 ## Status
 
-Nothing boots yet. This repo is the starting point: a renamed copy of the working
+The UEFI menu boots on spes (display and buttons work); touch and USB host do not yet. This repo is the starting point: a renamed copy of the working
 [topaz-woa](https://github.com/MakrSas/topaz-woa) port (Redmi Note 12 4G, same SoC family), plus the
 spes data collected so far.
 
