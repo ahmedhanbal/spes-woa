@@ -19,6 +19,7 @@ Done / working on hardware:
 
 Update 2026-12-13 (details and register values: HANDOFF.md section 11):
 - **Touch: works in the menu** (chip ID 0x54, confirmed by Ahmed on the phone). Cause was GPIO98 being an *egpio* pin. Same fix in `drivers/SpesTouch`, not built or run.
+- **Windows PE ARM64 22621 boots from the SD card to a command window** (reported by Ahmed, 2026-12-13), with the topaz-derived DSDT. Card image: `tools/winpe/mkcard.sh`. Builds 26100 and later cannot boot: the CPU is ARMv8.0 (no `atomics` in /proc/cpuinfo [measured]).
 - **USB: controller is up in host mode.** The boost now follows the Type-C state (`TypecPoll()`), it is no longer forced on at boot. Not tested with a stick yet.
 - **You can test without Ahmed**: `SPES_AUTOTEST=1 uefi/build_spes_uefi.sh ...`, then `tools/android/uefi_selftest.sh <image> <log>` (fastboot boot, self-test, warm reset to Android, log read from ramoops over adb). Text menu item "Reboot to Android, keep log" does the same by hand; read it with `adb exec-out "su -c 'cat /sys/fs/pstore/console-ramoops-0'" | python tools/android/ramlog.py`.
 

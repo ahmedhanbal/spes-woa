@@ -125,7 +125,7 @@ Phone state: kernel `4.19.325-hanbal-gforce-suNextNF`, `ro.build.version.increme
 - **[measured]** Linux closes the MAX77729 D+/D- switch for an OTG device with MCU opcode 0x06 data 0x09 (`com_to_usb_ap()`, seen in the phone's dmesg). The UEFI now does the same (`MaxUsbSwitch()`). With the older image Ahmed saw `DISKS: 0` for a stick that works in Android. The new image is not tested with a stick yet.
 - **[measured]** ABL leaves the charger config locked: `0xBD`=0x61 under UEFI (CHGPROT bits 3:2 = 0), 0x6C in Android. `MaxOtgSet()` unlocks it before writing the OTG current limit.
 - **[measured]** The reset after the self-test is a PMIC hard reset (PS_HOLD, cold boot), so DRAM bits decay and the ramoops log is sometimes lost completely: 3 runs read back, the next 4 did not, also with the image that had worked. Cause not proven (an SD card was inserted around then).
-- **[measured]** An SD card in the phone is `mmc0`, SDHC2 `0x4784000`, card detect GPIO88. The UEFI ships `SdccDxe`; whether it binds the card is unknown.
+- **[measured]** An SD card in the phone is `mmc0`, SDHC2 `0x4784000`, card detect GPIO88. `SdccDxe` binds it: the menu shows 14910 MB and 7 disks, and Windows boots from a FAT32 partition on it (exFAT is not readable). There is no Windows driver for the card yet, so Windows PE runs from RAM.
 - **[derived]** GPIO66 is not a USB switch on spes: the DT uses it for the cameras. Do not drive it.
 - **[measured]** ramoops: `0x5D000000` size 0x400000, record 0x80000, console 0x100000, pmsg 0x200000, no ftrace, no ECC. Console zone = `0x5D100000`.
 - `github.com/ahmedhanbal/kernel_xiaomi_sm6225_spes` returns 404 now; `github.com/ahmedhanbal/misdm680-spes` (branch `spes-r-oss`) has the same drivers.
