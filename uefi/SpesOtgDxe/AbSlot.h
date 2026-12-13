@@ -27,3 +27,9 @@ EFI_STATUS AbSlotWrite(IN CONST AB_SLOT_INFO *Info, IN UINT64 NewA, IN UINT64 Ne
 EFI_STATUS AbSlotSetActive(IN OUT AB_SLOT_INFO *Info, IN BOOLEAN SlotB);
 EFI_STATUS AbSlotMarkBSuccessful(IN OUT AB_SLOT_INFO *Info);
 EFI_STATUS AbSlotRequestA(IN OUT AB_SLOT_INFO *Info);
+
+/* the GPT has a partition "win" (Windows on the phone's own storage) */
+BOOLEAN    AbHasWindows(VOID);
+/* misc partition: Android's "boot-recovery" command; the request Windows leaves for this menu (tools/winboot) */
+EFI_STATUS AbMiscBootRecovery(VOID);
+BOOLEAN    AbMiscTakeAndroidRequest(VOID);

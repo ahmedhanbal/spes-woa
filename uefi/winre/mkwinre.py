@@ -34,6 +34,8 @@ DIM = 0xB4
 ITEMS = [
     ("winre_ic_continue.png", "Continue", "Exit and continue to Windows"),
     ("gpu", "Windows without GPU", "Safe display, without the Adreno driver"),
+    ("android", "Android", "Restart the phone into Android"),
+    ("recovery", "OrangeFox recovery", "Restart into recovery"),
     ("winre_ic_recovery.png", "Fastboot", "Restart to the bootloader for flashing"),
     ("winre_ic_poweroff.png", "Turn off your phone", None),
 ]
@@ -65,9 +67,26 @@ def gpu_icon(px=96, ss=4):
     return im.resize((px, px), Image.LANCZOS)
 
 
+def line_icon(kind, px=96, ss=4):
+    """Our own drawings: a phone, and a wrench-like circle arrow for recovery."""
+    n = px * ss
+    im = Image.new("L", (n, n), 0)
+    d = ImageDraw.Draw(im)
+    w = 5 * ss
+    if kind == "android":
+        d.rounded_rectangle([0.28 * n, 0.08 * n, 0.72 * n, 0.92 * n], radius=0.08 * n, outline=255, width=w)
+        d.line([(0.43 * n, 0.82 * n), (0.57 * n, 0.82 * n)], fill=255, width=w)
+    else:
+        d.arc([0.16 * n, 0.16 * n, 0.84 * n, 0.84 * n], 40, 330, fill=255, width=w)
+        d.line([(0.80 * n, 0.12 * n), (0.80 * n, 0.34 * n), (0.58 * n, 0.34 * n)], fill=255, width=w, joint="curve")
+        d.line([(0.50 * n, 0.34 * n), (0.50 * n, 0.66 * n)], fill=255, width=w)
+        d.line([(0.34 * n, 0.50 * n), (0.66 * n, 0.50 * n)], fill=255, width=w)
+    return im.resize((px, px), Image.LANCZOS)
+
+
 def tile(icon, title, desc):
     im = Image.new("L", (TILE_W, TILE_H), 0)
-    ic = gpu_icon() if icon == "gpu" else Image.open(NT / "icons" / icon).convert("L")
+    ic = gpu_icon() if icon == "gpu" else line_icon(icon) if icon in ("android", "recovery") else Image.open(NT / "icons" / icon).convert("L")
     im.paste(ic, (ICON_CX - ic.width // 2, TILE_H // 2 - ic.height // 2))
     d = ImageDraw.Draw(im)
     ft = ImageFont.truetype(FONT_SEMILIGHT, 38)
@@ -90,10 +109,10 @@ def main():
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     assets = [text_img("Choose an option", FONT_LIGHT, 62)]                  # 0 header
-    assets += [tile(*it) for it in ITEMS]                                     # 1..4 tiles
-    assets.append(Image.open(NT / "icons" / "winre_ic_back.png").convert("L"))  # 5 back arrow
-    assets.append(text_img("Tap an option, or use Volume up/down and Power", FONT_REGULAR, 27, DIM))  # 6 hint
-    for n in range(1, 10):                                                    # 7..15 countdown 1..9 s
+    assets += [tile(*it) for it in ITEMS]                                     # 1..6 tiles
+    assets.append(Image.open(NT / "icons" / "winre_ic_back.png").convert("L"))  # 7 back arrow
+    assets.append(text_img("Tap an option, or use Volume up/down and Power", FONT_REGULAR, 27, DIM))  # 8 hint
+    for n in range(1, 10):                                                    # 9..17 countdown 1..9 s
         assets.append(text_img(f"Starting Windows in {n} s", FONT_REGULAR, 27))
     for i, im in enumerate(assets):
         save_bmp(im, out / f"winre_{i:02d}.bmp")

@@ -21,20 +21,21 @@
 #include <Library/PrintLib.h>
 #include <Protocol/GraphicsOutput.h>
 #include "SpesOtg.h"
+#include "AbSlot.h"
 
 /* FREEFORM file with the RAW sections, see build_spes_uefi.sh */
 STATIC EFI_GUID  mWinReGuid = { 0x5d0b7a63, 0x2c84, 0x4e19, { 0xb7, 0x3f, 0x91, 0x0a, 0x6e, 0x52, 0xc4, 0x28 } };
 
-enum { ASSET_HEADER, ASSET_TILE0, ASSET_BACK = ASSET_TILE0 + 4, ASSET_HINT, ASSET_COUNT1, ASSET_COUNT = ASSET_COUNT1 + 9 };
+enum { ASSET_HEADER, ASSET_TILE0, ASSET_BACK = ASSET_TILE0 + 6, ASSET_HINT, ASSET_COUNT1, ASSET_COUNT = ASSET_COUNT1 + 9 };
 
-#define TILE_COUNT   4
+#define TILE_COUNT   6
 #define FOCUS_BACK   TILE_COUNT          /* focus index of the back arrow */
 
 /* exynos9810-woa layout (1080 x 1920 theme), rows spread for the 2400 px panel */
 #define MARGIN_X     108
 #define HEADER_Y     420
-#define ROW0_Y       700
-#define ROW_PITCH    270
+#define ROW0_Y       590
+#define ROW_PITCH    236
 #define BACK_BOX_X   60
 #define BACK_BOX_Y   205
 #define BACK_BOX     120
@@ -431,7 +432,7 @@ STATIC BOOLEAN DrawUsb(BOOLEAN Force)
   UINTN  disks = DiagUsbDisks ();
   CHAR8  buf[96];
 
-  ready = disks != 0;                                   /* spes: start by itself only from a USB disk */
+  ready = disks != 0 || AbHasWindows ();                /* start by itself only if there is something to start */
   p1 = DiagUsbPorts (&p2);
   if (!Force && cc == lastCc && disks == lastDisks && p1 == lastP1 && p2 == lastP2) {
     return ready;

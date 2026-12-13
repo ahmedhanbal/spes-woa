@@ -1,7 +1,7 @@
 /*
  * A/B slot attributes of boot_a/boot_b, read straight from the GPT of every UFS LUN.
  * Qualcomm layout (ABL PartitionTableUpdate.h): priority 49:48, active 50, retry 53:51,
- * successful 54, unbootable 55. Read-only for now.
+ * successful 54, unbootable 55.
  */
 #include <Uefi.h>
 #include <Uefi/UefiGpt.h>
@@ -246,21 +246,135 @@ EFI_STATUS AbSlotMarkBSuccessful(IN OUT AB_SLOT_INFO *Info)
 }
 
 /*
- * Ask ABL to switch to slot a by itself: mark b unbootable (retry 0, not successful) and
- * make a bootable, attributes only. On the next boot ABL's FindBootableSlot() sees the
- * current slot b unbootable and runs its own SetActiveSlot(a), which also swaps the
- * partition type GUIDs of all _a/_b pairs (we never touch GUIDs ourselves: switching only
- * the active bit leaves the GUIDs on the old slot and ABL can't boot anything).
+ * Ask ABL to switch to slot a by itself: mark the active slot b unbootable, attributes only. On the next boot ABL's
+ * HandleActiveSlotUnbootable() looks at the other slot, requires successful = 1 and unbootable = 0 there [read in the
+ * disassembled abl_a of spes], runs its own SetActiveSlot(a), which also swaps the partition type GUIDs of all _a/_b pairs,
+ * and restarts. So slot a is never touched here, and nothing is written unless ABL will accept it. Switching only the
+ * active bit would leave the GUIDs on the old slot and ABL could not boot anything. Back to b: bootctl in Android/recovery.
  */
 EFI_STATUS AbSlotRequestA(IN OUT AB_SLOT_INFO *Info)
 {
-  UINT64 a = (Info->AttrA | AB_RETRY_MASK) & ~(AB_UNBOOT_BIT | AB_SUCCESS_BIT);
   UINT64 b = (Info->AttrB | AB_UNBOOT_BIT) & ~(AB_RETRY_MASK | AB_SUCCESS_BIT);
-  EFI_STATUS s = AbSlotWrite (Info, a, b);
+  EFI_STATUS s;
 
+  if (!AB_ACTIVE (Info->AttrB) || AB_ACTIVE (Info->AttrA) || !AB_SUCCESS (Info->AttrA) || AB_UNBOOT (Info->AttrA)) {
+    return EFI_NOT_READY;
+  }
+  s = AbSlotWrite (Info, Info->AttrA, b);
   if (!EFI_ERROR (s)) {
-    Info->AttrA = a;
     Info->AttrB = b;
   }
   return s;
+}
+
+/* ---- partitions by name ------------------------------------------------------- */
+
+/* First block and size in blocks of a partition, from the GPT of the whole disks that use 4096-byte blocks (UFS) */
+STATIC EFI_STATUS FindPart(CONST CHAR16 *Name, EFI_BLOCK_IO_PROTOCOL **Bio, EFI_LBA *First, UINT64 *Blocks)
+{
+  EFI_HANDLE *handles = NULL;
+  UINTN count = 0, h, i;
+  EFI_STATUS found = EFI_NOT_FOUND;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &count, &handles))) {
+    return EFI_NOT_FOUND;
+  }
+  for (h = 0; h < count && EFI_ERROR (found); h++) {
+    EFI_BLOCK_IO_PROTOCOL *bio;
+    EFI_PARTITION_TABLE_HEADER *hdr = NULL;
+    UINT8 *ents = NULL;
+
+    if (EFI_ERROR (gBS->HandleProtocol (handles[h], &gEfiBlockIoProtocolGuid, (VOID **)&bio)) ||
+        bio->Media->LogicalPartition || !bio->Media->MediaPresent || bio->Media->BlockSize != 4096 ||
+        EFI_ERROR (ReadBlocks (bio, 1, sizeof (*hdr), (VOID **)&hdr))) {
+      continue;
+    }
+    if (hdr->Header.Signature == EFI_PTAB_HEADER_ID && hdr->SizeOfPartitionEntry >= sizeof (EFI_PARTITION_ENTRY) &&
+        hdr->NumberOfPartitionEntries <= 256 &&
+        !EFI_ERROR (ReadBlocks (bio, hdr->PartitionEntryLBA,
+                                hdr->NumberOfPartitionEntries * hdr->SizeOfPartitionEntry, (VOID **)&ents))) {
+      for (i = 0; i < hdr->NumberOfPartitionEntries; i++) {
+        EFI_PARTITION_ENTRY *e = (EFI_PARTITION_ENTRY *)(ents + i * hdr->SizeOfPartitionEntry);
+        if (StrnCmp (e->PartitionName, Name, 36) == 0 && e->EndingLBA >= e->StartingLBA) {
+          *Bio = bio;
+          *First = e->StartingLBA;
+          *Blocks = e->EndingLBA - e->StartingLBA + 1;
+          found = EFI_SUCCESS;
+          break;
+        }
+      }
+      FreePool (ents);
+    }
+    FreePool (hdr);
+  }
+  FreePool (handles);
+  return found;
+}
+
+BOOLEAN AbHasWindows(VOID)
+{
+  STATIC UINT8 known;                                   /* 0 = not looked yet, 1 = no, 2 = yes */
+  EFI_BLOCK_IO_PROTOCOL *bio;
+  EFI_LBA first;
+  UINT64 blocks;
+
+  if (known == 0) {
+    known = EFI_ERROR (FindPart (L"win", &bio, &first, &blocks)) ? 1 : 2;
+  }
+  return known == 2;
+}
+
+/* ---- misc ----------------------------------------------------------------------- */
+
+#define MISC_BLOCKS     256                             /* 1 MiB */
+#define MISC_REQ_BLOCK  240                             /* unused on spes: all zero except block 8 [measured] */
+
+/* bootloader_message: command[32] at 0, status[32], recovery[768] - what Android writes for "reboot recovery" */
+EFI_STATUS AbMiscBootRecovery(VOID)
+{
+  EFI_BLOCK_IO_PROTOCOL *bio;
+  EFI_LBA first;
+  UINT64 blocks;
+  VOID *b = NULL;
+  EFI_STATUS s = FindPart (L"misc", &bio, &first, &blocks);
+
+  if (EFI_ERROR (s) || blocks != MISC_BLOCKS) {
+    return EFI_NOT_FOUND;
+  }
+  s = ReadBlocks (bio, first, 4096, &b);
+  if (EFI_ERROR (s)) {
+    return s;
+  }
+  ZeroMem (b, 32 + 32 + 768);
+  CopyMem (b, "boot-recovery", 13);
+  s = bio->WriteBlocks (bio, bio->Media->MediaId, first, 4096, b);
+  if (!EFI_ERROR (s)) {
+    s = bio->FlushBlocks (bio);
+  }
+  FreePool (b);
+  return s;
+}
+
+/* TRUE once after Windows asked for Android; the request is erased */
+BOOLEAN AbMiscTakeAndroidRequest(VOID)
+{
+  EFI_BLOCK_IO_PROTOCOL *bio;
+  EFI_LBA first;
+  UINT64 blocks;
+  VOID *b = NULL;
+  BOOLEAN asked;
+
+  if (EFI_ERROR (FindPart (L"misc", &bio, &first, &blocks)) || blocks != MISC_BLOCKS ||
+      EFI_ERROR (ReadBlocks (bio, first + MISC_REQ_BLOCK, 4096, &b))) {
+    return FALSE;
+  }
+  asked = CompareMem (b, "SPES-ANDROID", 12) == 0;
+  if (asked) {
+    ZeroMem (b, 4096);
+    /* not erased = it would be asked again at every start */
+    asked = !EFI_ERROR (bio->WriteBlocks (bio, bio->Media->MediaId, first + MISC_REQ_BLOCK, 4096, b)) &&
+            !EFI_ERROR (bio->FlushBlocks (bio));
+  }
+  FreePool (b);
+  return asked;
 }

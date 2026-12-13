@@ -752,22 +752,17 @@ STATIC VOID RetryOtg(VOID)
 
 /* ---- Boot menu: Vol+/Vol- move, Power (any other key) selects ---------------- */
 
-/*
- * Android/TWRP items are disabled: switching A/B from UEFI needs the full ABL
- * SetActiveSlot (type GUID swap of every _a/_b pair), see docs/AGENT_BRIEF_drivers.md 2c.
- * Android is started from the PC with `fastboot set_active a`.
- */
-/* first four = WINRE_* order, so a WinRE-page choice is a menu choice */
-enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_LOG, MENU_USB, MENU_SAVELOG, MENU_COUNT, MENU_ANDROID = 100, MENU_TWRP };
-STATIC CONST CHAR8 *mMenu[MENU_COUNT] = { "Windows", "Windows (no GPU, safe display)", "Fastboot", "Power off",
+/* first six = WINRE_* order, so a WinRE-page choice is a menu choice */
+enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_ANDROID, MENU_RECOVERY, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_LOG, MENU_USB, MENU_SAVELOG, MENU_COUNT };
+STATIC CONST CHAR8 *mMenu[MENU_COUNT] = { "Windows", "Windows (no GPU, safe display)", "Android", "OrangeFox recovery",
+                                          "Fastboot", "Power off",
                                           "Choose an option... (touch menu, WinRE look)",
                                           "Show log", "USB: force the OTG boost on (unplug PC first)",
                                           "Reboot to Android, keep log (adb: ramlog.py)" };
 
 /*
- * Layout: slot b boot_b = this UEFI (active by default), slot a = Android + TWRP in
- * recovery_a. Android/TWRP switch the A/B attributes to slot a (Android switches back to
- * b after boot with `bootctl set-active-boot-slot 1`).
+ * Slot a = Android and OrangeFox. This menu runs either from RAM (fastboot boot, slot a stays active) or from boot_b with
+ * slot b active. Slot b is chosen in Android or recovery: bootctl set-active-boot-slot 1. Back to a: StartAndroid().
  */
 STATIC AB_SLOT_INFO mAb;
 STATIC EFI_STATUS   mAbStatus = EFI_NOT_READY;
@@ -910,6 +905,36 @@ STATIC UINTN BootMenu(UINTN TimeoutSec)
   return sel;
 }
 
+/* Restart into slot a: Android or its recovery. Returns only on error, with nothing switched. */
+STATIC VOID StartAndroid(BOOLEAN Recovery)
+{
+  EFI_STATUS st = mAbStatus;
+
+  if (!EFI_ERROR (st) && AB_ACTIVE (mAb.AttrB)) {
+    st = AbSlotRequestA (&mAb);
+    ConPrint ("\r\n  switch to slot a: %r  a=%016lx b=%016lx\r\n", st, mAb.AttrA, mAb.AttrB);
+    if (!EFI_ERROR (st) && Recovery) {
+      EFI_STATUS m = AbMiscBootRecovery ();              /* survives the restart ABL does for the switch */
+      ConPrint ("  boot-recovery in misc: %r\r\n", m);
+    }
+  }
+  LOG ("start %a: %r a=%016lx b=%016lx\n", Recovery ? "recovery" : "android", st, mAb.AttrA, mAb.AttrB);
+  if (EFI_ERROR (st)) {
+    ConPrint ("\r\n  NOT switched: %r\r\n", st);
+    return;
+  }
+  LogToCard ();
+#ifdef SPES_CHG_MAX77729
+  GeniSelect (SPES_SE1_BASE);
+  MaxOtgSet (FALSE);                                    /* no 5 V on VBUS across the reset */
+#endif
+  if (Recovery && AB_ACTIVE (mAb.AttrA)) {
+    RebootWithReason (ABL_REASON_RECOVERY);
+  }
+  gBS->Stall (1000 * 1000);
+  gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+}
+
 STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
 {
   EFI_INPUT_KEY key;
@@ -957,11 +982,12 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
     }
   }
 #endif
-#ifndef SPES_CHG_MAX77729                             /* spes: this UEFI never writes the GPT */
   if (!EFI_ERROR (mAbStatus) && AB_ACTIVE (mAb.AttrB) && !AB_SUCCESS (mAb.AttrB)) {
     mAbStatus = AbSlotMarkBSuccessful (&mAb);        /* keep ABL from falling back to slot a */
   }
-#endif
+  if (AbMiscTakeAndroidRequest () && !EFI_ERROR (mAbStatus) && AB_ACTIVE (mAb.AttrB)) {
+    StartAndroid (FALSE);                              /* asked for in Windows (recovery: it also left boot-recovery in misc) */
+  }
 
   /*
    * Main menu = WinRE-look touch page with a 5 s countdown to Windows. Its back arrow (or missing
@@ -1001,22 +1027,13 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
       DisplayBootGraphic (BG_SYSTEM_LOGO);
       continue;
     }
-    if (choice == MENU_ANDROID || choice == MENU_TWRP) {
-      EFI_STATUS st = EFI_ERROR (mAbStatus) ? mAbStatus :
-                      !AB_ACTIVE (mAb.AttrB) ? EFI_ALREADY_STARTED : AbSlotRequestA (&mAb);
-      ConPrint ("\r\n  request slot a (b unbootable): %r  a=%016lx b=%016lx\r\n", st, mAb.AttrA, mAb.AttrB);
-      if (EFI_ERROR (st)) {
-        ConPrint ("  NOT switched. Any key: back to menu\r\n");
-        while (!KeyPressed (&key)) {
-          gBS->Stall (100 * 1000);
-        }
-        continue;
+    if (choice == MENU_ANDROID || choice == MENU_RECOVERY) {
+      StartAndroid (choice == MENU_RECOVERY);            /* returns only if it could not switch */
+      ConPrint ("  Any key: back to menu\r\n");
+      while (!KeyPressed (&key)) {
+        gBS->Stall (100 * 1000);
       }
-      gBS->Stall (1500 * 1000);
-      if (choice == MENU_TWRP) {
-        RebootWithReason (ABL_REASON_RECOVERY);
-      }
-      gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+      continue;
     } else if (choice == MENU_FASTBOOT) {
       ConPrint ("\r\n  Rebooting to fastboot...\r\n");
       RebootWithReason (ABL_REASON_FASTBOOT);
