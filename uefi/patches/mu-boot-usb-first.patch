@@ -1,5 +1,5 @@
 diff --git a/PcBdsPkg/MsBootPolicy/MsBootPolicy.c b/PcBdsPkg/MsBootPolicy/MsBootPolicy.c
-index 25ac988..f105361 100644
+index 25ac988..54b0728 100644
 --- a/PcBdsPkg/MsBootPolicy/MsBootPolicy.c
 +++ b/PcBdsPkg/MsBootPolicy/MsBootPolicy.c
 @@ -20,6 +20,12 @@ static BOOT_SEQUENCE  mUsbBootSequence[] = {
@@ -15,11 +15,12 @@ index 25ac988..f105361 100644
  static BOOT_SEQUENCE  mPXEBootSequence[] = {
    MsBootPXE4,
    MsBootPXE6,
-@@ -635,6 +641,24 @@ MsBootPolicyEntry (
+@@ -635,6 +641,25 @@ MsBootPolicyEntry (
  
    EfiBootManagerConnectAll ();     // Connect All is required for this type of boot
  
-+  if ((*Parameters != 'U') && (*Parameters != 'P') && (*Parameters != 'S')) {
++  // also for 'S': BDS starts with the "Internal Storage" option, which would boot the SD card
++  if ((*Parameters != 'U') && (*Parameters != 'P')) {
 +    EFI_HANDLE                *FsHandles = NULL;
 +    EFI_DEVICE_PATH_PROTOCOL  *FsPath;
 +    UINTN                     FsCount = 0;
