@@ -22,6 +22,7 @@ SpesWifi\devcon.exe status Root\SpesWifi >> %L% 2>&1
 echo.
 SpesWifi\devcon.exe status Root\SpesWifi
 echo.
-echo Wait about a minute, then look for networks in the Wi-Fi menu next to the clock.
-echo This window closes by itself.
-timeout /t 30 /nobreak >nul
+rem the modem starts only once per boot: if another version already started it, this one refuses until the next boot
+echo Turning off in 20 s. Start Windows again, wait a minute, then look for networks in the Wi-Fi settings.
+shutdown /s /t 20
+timeout /t 15 /nobreak >nul
