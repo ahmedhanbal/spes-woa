@@ -132,3 +132,33 @@ Phone state: kernel `4.19.325-hanbal-gforce-suNextNF`, `ro.build.version.increme
 - **[derived]** GPIO66 is not a USB switch on spes: the DT uses it for the cameras. Do not drive it.
 - **[measured]** ramoops: `0x5D000000` size 0x400000, record 0x80000, console 0x100000, pmsg 0x200000, no ftrace, no ECC. Console zone = `0x5D100000`.
 - `github.com/ahmedhanbal/kernel_xiaomi_sm6225_spes` returns 404 now; `github.com/ahmedhanbal/misdm680-spes` (branch `spes-r-oss`) has the same drivers.
+
+## 12. Windows on the internal storage: facts found on 2026-12-13/14 [measured unless noted]
+
+Addresses that differ from topaz and bite (both are ADSP memory on spes):
+- GPU zap shader: `gpu_region` 0x56615000 (topaz 0x55B15000). With the topaz address the GPU driver locks part of the ADSP carveout,
+  PAS mem_setup for the ADSP returns an error, and writing the segments anyway hangs a core (bugcheck 0x101).
+- IPA firmware: 0x56600000 (topaz 0x55B00000). ADSP carveout: 0x53800000 + 0x2E00000 (topaz 0x2300000).
+
+Sound:
+- ADSP firmware ADSP.VT.5.4.3 is Elite (APR on GLINK `apr_audio_svc`: AFE, ADM, ASM), not AudioReach. Its replies have a header of
+  8 words, not 5: take the length from bits 7:4 of the first word.
+- Playback: AFE power vote for block 4 and TX core clocks 0x30C/0x30D, AFE port 0xB032 (RX_CODEC_DMA_RX_1), ASM pull-mode stream,
+  ADM open v8, matrix map, run. Upper address half = 1 (SMMU stream id offset of SID 0x1C1).
+- Codec WCD937x, AUX output -> amp aw87559 at 0x58 (bottom speaker). EAR output -> amp 0x5B (top speaker), not used yet. Chip id 0x5A.
+- Amp resets: GPIO106 (0x58) is an egpio pin, bit 12 of TLMM CTL must be set; GPIO35 (0x5B).
+- PM6125 L14 (codec buck, 1.8 V) is off until the RPM is asked: SpesRpm with `C:\spes\rpm.on` and `C:\spes\rpm.l14`.
+- `\BaseNamedObjects` does not exist yet when boot-time drivers start, `\KernelObjects` does.
+
+Wi-Fi and modem:
+- Without the IPA data path the cellular radio must stay off: after LTE registration the modem asserts and takes Wi-Fi with it.
+- The modem and the ADSP start once per boot; a driver update needs a restart.
+- Access points in "n only" mode refuse legacy stations with status 18.
+
+Storage and boot:
+- Shrinking userdata: the kernel ioctl works, but vold grows the file system again at the next start unless the partition ends where
+  the file system ends. Leftover SIT journal entries can make it unmountable: test with a read-only mount first.
+- A BCD made for a mounted VHDX names the file on the PC; keep only the partition and disk GUIDs.
+- Slots: ABL switches by itself when the active slot is unbootable and the other one is successful and not unbootable. Never flip
+  only the active bit. `bootctl set-active-boot-slot 1` in Android or OrangeFox selects our menu in `boot_b`.
+- With the GPU driver installed but `C:\spes\umd.enable` missing, dwm.exe crash-loops: black screen with only the cursor.
