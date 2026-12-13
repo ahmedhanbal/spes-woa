@@ -16,6 +16,7 @@ rem the power button would start standby, which crashes with the GPU driver: do 
 powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0 >> %L% 2>&1
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS PBUTTONACTION 0 >> %L% 2>&1
 powercfg /setactive SCHEME_CURRENT >> %L% 2>&1
+for %%t in (monitor standby) do for %%p in (ac dc) do powercfg /change %%t-timeout-%%p 0 >> %L% 2>&1
 echo.
 echo Try the volume buttons.
 echo This window closes by itself.
