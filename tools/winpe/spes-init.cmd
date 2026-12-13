@@ -16,5 +16,8 @@ wpeinit
 rem the driver logs to C:\SpesTouch.log; PE runs from X: and has no C:
 md X:\spes\log 2>nul
 if not exist C:\ subst C: X:\spes\log
-if exist X:\spes\SpesTouch\devcon.exe X:\spes\SpesTouch\devcon.exe install X:\spes\SpesTouch\SpesTouch.inf Root\SpesTouch > X:\spes\log\devcon.txt 2>&1
+rem plain Windows PE may have no touch input: let the driver act as an absolute mouse
+echo mouse> C:\touch.mouse
+if exist X:\spes\SpesTouch\devcon.exe X:\spes\SpesTouch\devcon.exe install X:\spes\SpesTouch\SpesTouch.inf Root\SpesTouch > C:\devcon.txt 2>&1
+if exist X:\spes\SpesTouch\devcon.exe X:\spes\SpesTouch\devcon.exe status Root\SpesTouch >> C:\devcon.txt 2>&1
 start "" osk.exe

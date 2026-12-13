@@ -4,6 +4,58 @@
  */
 #include "driver.h"
 
+/*
+ * Mirror in Android's ramoops zones, in fs/pstore/ram_core.c format: after a restart TWRP / Android show
+ * it as /sys/fs/pstore/console-ramoops-0 and pmsg-ramoops-0. 16 copies 0x8000 apart, because DRAM bits decay
+ * during the reset; decode with tools/android/ramlog.py. The UEFI memory map reserves 0x5D000000 + 0x400000.
+ */
+#define RAM_ZONES        2
+#define RAM_COPIES       16
+#define RAM_STRIDE       0x8000
+#define RAM_SIG          0x43474244U              /* "DBGC" */
+
+typedef struct _RAM_BUFFER {
+    ULONG Sig, Start, Size;
+    UCHAR Data[RAM_COPIES * RAM_STRIDE];
+} RAM_BUFFER;
+
+static RAM_BUFFER *g_Ram[RAM_ZONES];
+static ULONG       g_RamPos;
+
+static VOID RamOpen(VOID)
+{
+    static const ULONGLONG pa[RAM_ZONES] = { 0x5D100000ULL, 0x5D200000ULL };
+    PHYSICAL_ADDRESS a;
+    ULONG z;
+
+    for (z = 0; z < RAM_ZONES; z++) {
+        a.QuadPart = (LONGLONG)pa[z];
+        /* write-combined = normal non-cached memory: unaligned copies are allowed, nothing to flush */
+        g_Ram[z] = (RAM_BUFFER *)MmMapIoSpaceEx(a, sizeof(RAM_BUFFER), PAGE_READWRITE | PAGE_WRITECOMBINE);
+        if (g_Ram[z] != NULL) {
+            RtlZeroMemory(g_Ram[z]->Data, sizeof(g_Ram[z]->Data));
+            g_Ram[z]->Sig = RAM_SIG;
+            g_Ram[z]->Start = g_Ram[z]->Size = sizeof(g_Ram[z]->Data);
+        }
+    }
+}
+
+static VOID RamWrite(PCSTR Text, SIZE_T Len)
+{
+    ULONG z, c;
+
+    if (g_RamPos + Len > RAM_STRIDE) {
+        return;                                   /* full: the start of the log matters most */
+    }
+    for (z = 0; z < RAM_ZONES; z++) {
+        for (c = 0; g_Ram[z] != NULL && c < RAM_COPIES; c++) {
+            RtlCopyMemory(g_Ram[z]->Data + c * RAM_STRIDE + g_RamPos, Text, Len);
+        }
+    }
+    KeMemoryBarrier();
+    g_RamPos += (ULONG)Len;
+}
+
 static HANDLE    g_LogFile;
 static KMUTEX    g_LogLock;  /* not FAST_MUTEX: ZwWriteFile needs PASSIVE_LEVEL */
 static BOOLEAN   g_LogInit;
@@ -17,6 +69,7 @@ VOID LogOpen(VOID)
     if (!g_LogInit) {
         KeInitializeMutex(&g_LogLock, 0);
         g_LogInit = TRUE;
+        RamOpen();
     }
     if (g_LogFile != NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
@@ -42,11 +95,12 @@ static VOID LogWrite(PCSTR Text, SIZE_T Len)
     IO_STATUS_BLOCK iosb;
 
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "SpesTouch: %s", Text);
-    if (g_LogFile == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) {
+    if (!g_LogInit || KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
     }
     KeWaitForSingleObject(&g_LogLock, Executive, KernelMode, FALSE, NULL);
-    ZwWriteFile(g_LogFile, NULL, NULL, NULL, &iosb, (PVOID)Text, (ULONG)Len, NULL, NULL);
+    RamWrite(Text, Len);
+    if (g_LogFile != NULL) ZwWriteFile(g_LogFile, NULL, NULL, NULL, &iosb, (PVOID)Text, (ULONG)Len, NULL, NULL);
     KeReleaseMutex(&g_LogLock, FALSE);
 }
 

@@ -38,6 +38,7 @@
 
 #define REPORTID_TOUCH  0x01
 #define REPORTID_MAXCNT 0x02
+#define REPORTID_MOUSE  0x03
 
 #define LE16(v) (UCHAR)((v) & 0xFF), (UCHAR)(((v) >> 8) & 0xFF)
 
@@ -86,6 +87,22 @@ static const UCHAR g_ReportDescriptor[] = {
     0x85, REPORTID_MAXCNT,
     0x09, 0x55,             /* Usage (Contact Count Maximum) */
     0x25, TS_MAX_CONTACTS, 0x75, 0x08, 0x95, 0x01, 0xB1, 0x02,
+    0xC0,
+
+    /* absolute mouse, used only in mouse mode (Windows PE has no touch input stack to rely on) */
+    0x05, 0x01,             /* Usage Page (Generic Desktop) */
+    0x09, 0x02,             /* Usage (Mouse) */
+    0xA1, 0x01,             /* Collection (Application) */
+    0x85, REPORTID_MOUSE,
+    0x09, 0x01,             /*   Usage (Pointer) */
+    0xA1, 0x00,             /*   Collection (Physical) */
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x01,                     /* Button 1 */
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02,
+    0x75, 0x07, 0x95, 0x01, 0x81, 0x03,                     /* padding */
+    0x05, 0x01, 0x75, 0x10, 0x95, 0x01, 0x35, 0x00,
+    0x26, LE16(MAXX), 0x46, LE16(MAXX), 0x09, 0x30, 0x81, 0x02,
+    0x26, LE16(MAXY), 0x46, LE16(MAXY), 0x09, 0x31, 0x81, 0x02,
+    0xC0,
     0xC0
 };
 
@@ -103,6 +120,13 @@ typedef struct _TOUCH_REPORT {
     USHORT       ScanTime;                  /* 100 us units, wraps */
     UCHAR        Count;
 } TOUCH_REPORT;
+
+typedef struct _MOUSE_REPORT {
+    UCHAR  ReportId;
+    UCHAR  Buttons;
+    USHORT X;
+    USHORT Y;
+} MOUSE_REPORT;
 #pragma pack(pop)
 
 /* ---- VHF ------------------------------------------------------------------ */
@@ -254,6 +278,21 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
         }
     }
 
+    {
+        UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\touch.mouse");
+        OBJECT_ATTRIBUTES oa;
+        IO_STATUS_BLOCK iosb;
+        HANDLE h;
+        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
+                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
+            ZwClose(h);
+            Ctx->MouseMode = TRUE;
+        }
+        LogPrint("input mode: %s\n", Ctx->MouseMode ? "mouse (C:\\touch.mouse)" : "touch");
+    }
+
     Ctx->HwReady = TRUE;
     return STATUS_SUCCESS;
 }
@@ -270,6 +309,40 @@ VOID TouchHwDeinit(PDEVICE_CONTEXT Ctx)
 }
 
 /* ---- Polling thread -------------------------------------------------------- */
+
+/* First finger down = left button; it keeps the mouse until it lifts. */
+static VOID MouseReport(PDEVICE_CONTEXT Ctx)
+{
+    MOUSE_REPORT m;
+    HID_XFER_PACKET pkt;
+    NTSTATUS status;
+    BOOLEAN change = FALSE;
+    UCHAR i;
+
+    if (Ctx->MouseDown && !(Ctx->ActiveMask & (1u << Ctx->MouseId))) {
+        Ctx->MouseDown = FALSE;
+        change = TRUE;
+    } else if (!Ctx->MouseDown && Ctx->ActiveMask != 0) {
+        for (i = 0; !(Ctx->ActiveMask & (1u << i)); i++) {
+        }
+        Ctx->MouseId = i;
+        Ctx->MouseDown = TRUE;
+        change = TRUE;
+    } else if (!Ctx->MouseDown) {
+        return;
+    }
+    m.ReportId = REPORTID_MOUSE;
+    m.Buttons = Ctx->MouseDown ? 1 : 0;
+    m.X = Ctx->LastX[Ctx->MouseId];
+    m.Y = Ctx->LastY[Ctx->MouseId];
+    pkt.reportBuffer = (PUCHAR)&m;
+    pkt.reportBufferLen = sizeof(m);
+    pkt.reportId = REPORTID_MOUSE;
+    status = VhfReadReportSubmit(Ctx->Vhf, &pkt);
+    if (change && Ctx->RawLogged < 2000) {
+        LogPrint("mouse %s x=%u y=%u submit=%08x\n", m.Buttons ? "down" : "up  ", m.X, m.Y, status);
+    }
+}
 
 static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTime)
 {
@@ -352,7 +425,14 @@ static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTi
     rpt.Count = (UCHAR)n;
     rpt.ScanTime = (USHORT)(ReadTime / 1000);           /* interrupt time is in 100 ns */
 
-    if (n == 0 || !Ctx->VhfStarted) {
+    if (!Ctx->VhfStarted) {
+        return;
+    }
+    if (Ctx->MouseMode) {
+        MouseReport(Ctx);
+        return;
+    }
+    if (n == 0) {
         return;
     }
     pkt.reportBuffer = (PUCHAR)&rpt;

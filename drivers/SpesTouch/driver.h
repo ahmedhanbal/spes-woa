@@ -89,6 +89,9 @@ typedef struct _DEVICE_CONTEXT {
     ULONG        MaxRawX, MaxRawY;
     USHORT       ActiveMask;                     /* contact ids reported down last frame */
     USHORT       LastX[TS_MAX_CONTACTS], LastY[TS_MAX_CONTACTS];
+    BOOLEAN      MouseMode;                      /* C:/touch.mouse: report an absolute mouse instead of touch */
+    BOOLEAN      MouseDown;
+    UCHAR        MouseId;                        /* contact that moves the mouse */
 } DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, DeviceGetContext)
