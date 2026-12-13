@@ -1,17 +1,19 @@
 @echo off
-rem First program in the spes test Windows PE (see mkcard.sh). Internal disks stay offline (SanPolicy 4).
-wpeinit
-cls
-echo ==================================================
-echo   spes: Windows PE is running
-echo ==================================================
+rem Main window of the spes test Windows PE (see mkcard.sh). Internal disks stay offline (SanPolicy 4).
+echo ======== spes: Windows PE is running ========
 ver
-echo CPUs: %NUMBER_OF_PROCESSORS%   %PROCESSOR_IDENTIFIER%
+echo CPUs: %NUMBER_OF_PROCESSORS%
 echo.
-echo Disks (internal storage must say Offline):
+echo -- disks (internal storage must say Offline)
 echo list disk> %TEMP%\d.txt
-diskpart /s %TEMP%\d.txt
-echo Devices with a problem:
+diskpart /s %TEMP%\d.txt | findstr /i "Disk"
+echo.
+echo -- touch driver
+if exist X:\spes\log\devcon.txt type X:\spes\log\devcon.txt
+timeout /t 3 /nobreak >nul 2>&1
+if exist C:\SpesTouch.log (type C:\SpesTouch.log) else echo no driver log
+echo.
+echo -- devices with a problem
 pnputil /enum-devices /problem | findstr /i "Instance Problem"
 echo.
-echo Done. A USB keyboard works here if the OTG port does.
+echo Tap the keyboard below and type: ver

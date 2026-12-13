@@ -3,7 +3,10 @@
 
   hive.py bcd <BCD>        verbose boot, test signing on, stay on the crash screen
   hive.py system <SYSTEM>  partmgr SanPolicy = 4: keep internal disks offline, so Android's storage is never written
+  hive.py trust <SOFTWARE> <cert.cer>
+                           add a test-signing certificate to Root and TrustedPublisher (PE has no certutil)
 """
+import hashlib
 import struct
 import sys
 
@@ -44,6 +47,19 @@ def system(h):
     h.node_set_value(node, {"key": "SanPolicy", "t": REG_DWORD, "value": struct.pack("<I", 4)})
 
 
+def trust(h):
+    der = open(sys.argv[3], "rb").read()
+    assert der[0] == 0x30, "certificate must be DER"
+    sha1 = hashlib.sha1(der).digest()
+    # serialized certificate: {property id, 1, length, data}; 3 = SHA-1 hash, 32 = the certificate
+    blob = b"".join(struct.pack("<III", i, 1, len(d)) + d for i, d in ((3, sha1), (32, der)))
+    for store in ("ROOT", "TrustedPublisher"):
+        node = h.root()
+        for part in ("Microsoft", "SystemCertificates", store, "Certificates", sha1.hex().upper()):
+            node = child(h, node, part)
+        h.node_set_value(node, {"key": "Blob", "t": REG_BINARY, "value": blob})
+
+
 hive = hivex.Hivex(sys.argv[2], write=True)
-{"bcd": bcd, "system": system}[sys.argv[1]](hive)
+{"bcd": bcd, "system": system, "trust": trust}[sys.argv[1]](hive)
 hive.commit(None)

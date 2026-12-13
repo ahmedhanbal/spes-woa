@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build an SD card image with a test Windows PE for spes. Runs on Linux/WSL, writes files only, never a device.
 #   tools/winpe/mkcard.sh <mounted Windows 11 ARM64 22621/22631 ISO> <out.img> [card size in bytes]
-# Needs: wimtools mtools dosfstools gdisk python3-hivex
+#   tools/winpe/mkcard.sh <ISO> <out.wim>        only the modified boot.wim, to replace sources/boot.wim on a card
+# DRIVERS=<dir> adds the SpesTouch CI artifact found in <dir>/SpesTouch. The on-screen keyboard comes from the ISO.
+# Needs: wimtools mtools dosfstools gdisk python3-hivex llvm
 # 24H2 (26100) and later need ARMv8.1 and do not boot on this SoC.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -14,11 +16,28 @@ wimlib-imagex info "$ISO/sources/boot.wim" 1 | grep -Eq "^Build: +226[23]1" || {
 wimlib-imagex export "$ISO/sources/boot.wim" 1 "$T/boot.wim" --boot >/dev/null
 wimlib-imagex extract "$T/boot.wim" 1 /Windows/System32/config/SYSTEM --dest-dir="$T" --no-acls >/dev/null
 python3 "$HERE/hive.py" system "$T/SYSTEM"
-wimlib-imagex update "$T/boot.wim" 1 >/dev/null <<W
+
+# osk.exe with whatever DLLs PE lacks (its layout files in "Microsoft Shared/ink" are already in PE)
+python3 "$HERE/pe_deps.py" "$ISO/sources/install.esd" 1 "$ISO/sources/boot.wim" 1 "$T/osk" osk.exe 2>/dev/null
+
+cat > "$T/cmds" <<W
 add '$T/SYSTEM' /Windows/System32/config/SYSTEM
 add '$HERE/winpeshl.ini' /Windows/System32/winpeshl.ini
+add '$HERE/spes-init.cmd' /Windows/System32/spes-init.cmd
 add '$HERE/spes.cmd' /Windows/System32/spes.cmd
 W
+(cd "$T/osk/System32" && find . -type f -printf '%P\n') | while read -r f; do
+    echo "add '$T/osk/System32/$f' /Windows/System32/$f"
+done >> "$T/cmds"
+if [ -n "$DRIVERS" ]; then
+    wimlib-imagex extract "$T/boot.wim" 1 /Windows/System32/config/SOFTWARE --dest-dir="$T" --no-acls >/dev/null
+    python3 "$HERE/hive.py" trust "$T/SOFTWARE" "$DRIVERS/SpesTouch/spes-woa-test.cer"
+    echo "add '$T/SOFTWARE' /Windows/System32/config/SOFTWARE" >> "$T/cmds"
+    echo "add '$DRIVERS/SpesTouch' /spes/SpesTouch" >> "$T/cmds"
+fi
+wimlib-imagex update "$T/boot.wim" 1 < "$T/cmds" >/dev/null
+wimlib-imagex verify "$T/boot.wim" | tail -1
+case "$OUT" in *.wim) cp "$T/boot.wim" "$OUT"; ls -l "$OUT"; exit 0;; esac
 cp "$ISO/efi/microsoft/boot/bcd" "$T/BCD"; chmod u+w "$T/BCD"
 python3 "$HERE/hive.py" bcd "$T/BCD"
 
