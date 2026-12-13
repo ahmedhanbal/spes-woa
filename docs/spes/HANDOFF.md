@@ -145,7 +145,13 @@ Sound:
   8 words, not 5: take the length from bits 7:4 of the first word.
 - Playback: AFE power vote for block 4 and TX core clocks 0x30C/0x30D, AFE port 0xB032 (RX_CODEC_DMA_RX_1), ASM pull-mode stream,
   ADM open v8, matrix map, run. Upper address half = 1 (SMMU stream id offset of SID 0x1C1).
-- Codec WCD937x, AUX output -> amp aw87559 at 0x58 (bottom speaker). EAR output -> amp 0x5B (top speaker), not used yet. Chip id 0x5A.
+- Codec WCD937x, AUX output -> amp aw87559 at 0x58 (bottom speaker). EAR output -> amp 0x5B (top speaker). Chip id 0x5A.
+- Stereo as on Android: left -> RX INT0 -> SoundWire port 1 (second data lane) -> EAR -> top, right -> INT2 -> port 4 -> AUX -> bottom.
+  The amp profiles for both differ only in register 0x07 (0x83 top, 0x8B bottom); Android shows the same values while playing.
+- The EAR PA must be switched on while its port already carries data. Switched on over an idle port it was silent with every
+  register reading back right; data first, PA second, amp last works. The PDM watchdog of that path (0x3465) is left off; it is the
+  suspected reason [derived], switching it on in the right order has not been tried.
+- Do not cut SoundWire ports or the modulators while an amp is on: loud bursts.
 - Amp resets: GPIO106 (0x58) is an egpio pin, bit 12 of TLMM CTL must be set; GPIO35 (0x5B).
 - PM6125 L14 (codec buck, 1.8 V) is off until the RPM is asked: SpesRpm with `C:\spes\rpm.on` and `C:\spes\rpm.l14`.
 - `\BaseNamedObjects` does not exist yet when boot-time drivers start, `\KernelObjects` does.
