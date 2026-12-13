@@ -2,8 +2,11 @@
 // The power action of Windows is set to "do nothing" in 4-buttons.cmd, because standby crashes the GPU driver. Windows keeps the
 // HID System Power Down report to itself, so SpesButtons v0.5 sends the key a second time as a vendor report (page 0xFF5E, id 3).
 // This program, started at sign-in, reads that one and locks the session. No window, no polling.
+// Second job: the back swipe of SpesTouch (Consumer AC Back, id 4) works in Edge, Explorer and the Store, but the Settings app
+// ignores it and takes only Alt+Left (tried on the phone, also: Backspace and Win+Backspace do not go back there).
 // powerlock.exe log: also write what arrives to %TEMP%\powerlock.log
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -15,6 +18,11 @@ class PowerLock : NativeWindow {
   [DllImport("user32.dll", SetLastError = true)] static extern uint GetRawInputData(IntPtr h, uint cmd, byte[] buf, ref uint size, uint header);
   [DllImport("user32.dll", SetLastError = true)] static extern bool LockWorkStation();
 
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
   const int WM_INPUT = 0xFF; const uint RID_INPUT = 0x10000003, RIDEV_INPUTSINK = 0x100;
   static readonly int Header = 8 + 2 * IntPtr.Size;         // RAWINPUTHEADER
   static string log;
@@ -24,14 +32,33 @@ class PowerLock : NativeWindow {
 
   PowerLock() {
     CreateHandle(new CreateParams());                       // hidden top-level window; input arrives in the background too
-    var d = new[] { new RAWINPUTDEVICE { Page = 0xFF5E, Usage = 1, Flags = RIDEV_INPUTSINK, Target = Handle } };
-    bool ok = RegisterRawInputDevices(d, 1, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
-    Log("register power key: " + ok + " " + Marshal.GetLastWin32Error());
+    var d = new[] { new RAWINPUTDEVICE { Page = 0xFF5E, Usage = 1, Flags = RIDEV_INPUTSINK, Target = Handle },
+                    new RAWINPUTDEVICE { Page = 0x0C, Usage = 1, Flags = RIDEV_INPUTSINK, Target = Handle } };
+    bool ok = RegisterRawInputDevices(d, (uint)d.Length, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+    Log("register power key and back: " + ok + " " + Marshal.GetLastWin32Error());
   }
 
   protected override void WndProc(ref Message m) {
     if (m.Msg == WM_INPUT) Input(m.LParam);
     base.WndProc(ref m);
+  }
+
+  // The Settings app is a CoreWindow of SystemSettings.exe inside a frame window of another process.
+  static bool SettingsInFront() {
+    IntPtr core = FindWindowEx(GetForegroundWindow(), IntPtr.Zero, "Windows.UI.Core.CoreWindow", null);
+    uint pid;
+    if (core == IntPtr.Zero || GetWindowThreadProcessId(core, out pid) == 0) return false;
+    try { using (var p = Process.GetProcessById((int)pid)) return p.ProcessName == "SystemSettings"; }
+    catch (ArgumentException) { return false; }
+  }
+
+  static void Back() {
+    bool settings = SettingsInFront();
+    Log("back, Settings in front: " + settings);
+    if (!settings) return;                                  // everything else has had the AC Back itself
+    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x25, 0, 1, UIntPtr.Zero);
+    Thread.Sleep(30);
+    keybd_event(0x25, 0, 3, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
   }
 
   void Input(IntPtr h) {
@@ -42,7 +69,8 @@ class PowerLock : NativeWindow {
     if (GetRawInputData(h, RID_INPUT, b, ref size, (uint)Header) != size || BitConverter.ToInt32(b, 0) != 2) return;
     int len = BitConverter.ToInt32(b, Header), count = BitConverter.ToInt32(b, Header + 4);
     for (int i = 0; i < count && Header + 8 + (i + 1) * len <= b.Length; i++) {
-      int p = Header + 8 + i * len;                         // report: id 3, 1 = power button down
+      int p = Header + 8 + i * len;                         // reports: id 3, 1 = power button down; id 4, 1 = back
+      if (len >= 2 && b[p] == 4 && (b[p + 1] & 1) != 0) Back();
       if (len < 2 || b[p] != 3) continue;
       bool now = (b[p + 1] & 1) != 0;
       Log("power " + (now ? "down" : "up"));

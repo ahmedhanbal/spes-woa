@@ -28,7 +28,8 @@ Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to
 | CPU at its stock top speeds | works |
 | Wi-Fi (WPA2, 802.11g and n) | works |
 | Battery level | works, read only |
-| Volume buttons | work |
+| Volume buttons, power button locks | work |
+| Gestures: back from the left edge, two-finger right click | work |
 | USB host | works when the drive is attached in the boot menu |
 | Speakers | work, stereo (top and bottom) |
 | Mobile data, calls, Bluetooth, camera, sensors, standby | not working |

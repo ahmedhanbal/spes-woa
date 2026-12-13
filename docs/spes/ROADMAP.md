@@ -9,7 +9,7 @@ buttons, stereo speakers, screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
 
-- [ ] Back gesture: swipe in from the left edge (built, being tested)
+- [x] Back gesture: swipe in from the left edge (Edge, Explorer, Store, Settings)
 - [x] Two-finger tap = right click (context menu)
 - [x] Power button locks Windows (like Win+L)
 - [ ] 0 % brightness stays readable (built, needs the step "Windows without GPU")
