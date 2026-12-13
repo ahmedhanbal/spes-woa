@@ -15,7 +15,8 @@ done
 echo "phone is in: $MODE"; sleep 3
 root() { if [ "$MODE" = recovery ]; then adb shell "$1"; else adb shell "su -c '$1'"; fi; }
 
-root "blkid /dev/block/mmcblk0p1" | grep -q 'LABEL="WINPE"' || { echo "no WINPE card in the phone" >&2; exit 1; }
+# FAT32 volume label, read from the boot sector (recovery has no blkid)
+root "dd if=/dev/block/mmcblk0p1 bs=1 skip=71 count=11 2>/dev/null" | grep -q '^WINPE ' || { echo "no WINPE card in the phone" >&2; exit 1; }
 M=$(root "grep ^/dev/block/mmcblk0p1 /proc/mounts" | awk '{print $2; exit}' | tr -d '\r')     # recovery: usually /sdcard1
 if [ "$MODE" = recovery ] && [ -n "$M" ]; then
     echo "card is mounted at $M"
