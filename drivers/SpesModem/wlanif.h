@@ -63,6 +63,7 @@ BOOLEAN WlanTxQueue(_In_reads_bytes_(Len) const UCHAR *Frame, ULONG Len);
 
 /* TRUE while an association is being set up (scans must wait). */
 BOOLEAN WlanIsConnecting(VOID);
+BOOLEAN AssocIsHt(VOID);                         /* 802.11n link (assoc.c) */
 
 /* Key from Windows (WDI_SET_ADD_CIPHER_KEYS), installed on the modem thread (VDEV_INSTALL_KEY);
    Cipher in WMI-TLV values: 2 TKIP, 4 CCMP. A pairwise key also opens the port (AUTHORIZE). */

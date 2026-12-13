@@ -54,7 +54,7 @@
 
 #define SMMU_BASE           0x059A0000ULL
 #define SMMU_SIZE           0x10000
-#define ZAP_REGION          0x55B15000ULL
+#define ZAP_REGION          0x56615000ULL      /* DT gpu_region of spes; topaz 0x55B15000, which is ADSP memory here */
 #define ZAP_REGION_SIZE     0x2000
 #define GPU_PAS_ID          13
 

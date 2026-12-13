@@ -274,6 +274,11 @@ STATIC EFI_STATUS AdspLoad(EFI_FILE_PROTOCOL *Root)
     st = Scm (SCM_FN (SCM_SVC_PIL, PIL_MEM_SETUP), SCM_ARGS (3), ADSP_PAS_ID, minAddr,
               ALIGN_VALUE (maxAddr - minAddr, SIZE_4KB), &res);
     Out ("  PAS mem_setup: ret=%lx res=%lx\r\n", (UINT64)st, (UINT64)res);
+    if (st != 0 || res != 0) {
+      /* somebody else owns part of the region: writing the segments would hang this core (bugcheck 0x101) */
+      s = EFI_SECURITY_VIOLATION;
+      goto done;
+    }
   }
 
   for (i = 0; i < eh->e_phnum; i++) {

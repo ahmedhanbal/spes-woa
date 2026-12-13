@@ -115,7 +115,7 @@ static void IndicateAssocResult(LONG Status, const UCHAR *ReqBody, ULONG ReqLen,
 {
     WDI_INDICATION_ASSOCIATION_RESULT_LIST list;
     WDI_ASSOCIATION_RESULT_CONTAINER r;
-    WDI_PHY_TYPE phy = s_Req.Freq < 4000 ? WDI_PHY_TYPE_ERP : WDI_PHY_TYPE_OFDM;
+    WDI_PHY_TYPE phy = AssocIsHt() ? WDI_PHY_TYPE_HT : s_Req.Freq < 4000 ? WDI_PHY_TYPE_ERP : WDI_PHY_TYPE_OFDM;
     UINT8 *out = nullptr;
     ULONG outLen = 0;
     NDIS_STATUS ns;
@@ -172,8 +172,8 @@ static void IndicateLinkState(void)
     ULONG outLen = 0;
 
     RtlCopyMemory(p.LinkStateChangeParameters.PeerMACAddress.Address, s_Req.Bssid, 6);
-    p.LinkStateChangeParameters.TxLinkSpeed = 54000;            /* kb/s, legacy association */
-    p.LinkStateChangeParameters.RxLinkSpeed = 54000;
+    p.LinkStateChangeParameters.TxLinkSpeed = AssocIsHt() ? 72200 : 54000;   /* kb/s */
+    p.LinkStateChangeParameters.RxLinkSpeed = AssocIsHt() ? 72200 : 54000;
     p.LinkStateChangeParameters.LinkQuality = (UINT8)(s_Rssi >= -50 ? 100 : s_Rssi <= -100 ? 0 : 2 * (s_Rssi + 100));
     link.LinkID = 0;
     RtlCopyMemory(link.LocalLinkMACAddress.Address, g_WifiMac, 6);

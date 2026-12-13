@@ -284,7 +284,7 @@ STATIC BOOLEAN TxOne(CONST UINT8 *F, UINT32 Len)
   ZeroMem (m, sizeof (m));
   *p++ = H2T_TX_FRM;
   *p++ = f0;
-  p = Put16 (p, (UINT16)(TXF1_TID_NONQOS | TXF1_POSTPONED));   /* vdev 0 */
+  p = Put16 (p, (UINT16)((AssocIsHt () ? 0 : TXF1_TID_NONQOS) | TXF1_POSTPONED));   /* vdev 0; a QoS peer needs a real TID */
   p = Put16 (p, (UINT16)Len);
   p = Put16 (p, (UINT16)id);
   p = Put64 (p, mBankPa + (UINT64)id * EXT_DESC_SIZE);

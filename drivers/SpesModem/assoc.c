@@ -43,7 +43,17 @@
 #define PEER_PARAM_AUTHORIZE    3
 #define MODE_11A                0
 #define MODE_11G                1
+#define MODE_11NA_HT20          4
+#define MODE_11NG_HT20          5
 #define VDEV_ID                 0
+#define PEER_FLAG_QOS           0x2
+#define PEER_FLAG_HT            0x1000
+#define CHAN_ALLOW_HT           (1u << 11)
+#define RC_HT                   0x08
+#define RC_SGI                  0x04
+#define HT_CAP_OURS             0x002Cu              /* HT20, no SM power save, short GI */
+#define STATUS_DENIED_RATES     18
+#define STATUS_DENIED_NO_HT     27
 
 #define FC_ASSOC_REQ            0x00
 #define FC_ASSOC_RESP           0x10
@@ -64,6 +74,12 @@ STATIC UINT32          mTries, mAid, mDescId;
 STATIC UINTN           mDeadline;
 STATIC UINT8           mAssocReq[512], mAssocResp[512];
 STATIC UINT32          mAssocReqLen, mAssocRespLen;
+/*
+ * 802.11n (HT20, one stream, QoS): only for an AP that refused the legacy association with status 18 or 27, i.e. one in
+ * "n only" mode (spes 2026-12-13). Every other AP keeps the tested legacy path. mHtMac = that AP, used at once next time.
+ */
+STATIC BOOLEAN         mHt;
+STATIC UINT8           mHtMac[6];
 STATIC UINT8          *mTxBuf;                       /* management frames for MGMT_TX_SEND (DMA) */
 STATIC BOOLEAN         mPtk;                         /* pairwise key installed (EAPOL may be encrypted) */
 STATIC UINT64          mTxPa;
@@ -81,7 +97,15 @@ STATIC UINT8 *PMac(UINT8 *P, CONST UINT8 *Mac)
   return P + 8;
 }
 
-/* wmi_channel for the AP's channel, legacy mode (ath10k_wmi_put_wmi_channel) */
+STATIC UINT32 PhyMode(UINT32 Freq)
+{
+  if (mHt) {
+    return Freq < 4000 ? MODE_11NG_HT20 : MODE_11NA_HT20;
+  }
+  return Freq < 4000 ? MODE_11G : MODE_11A;
+}
+
+/* wmi_channel for the AP's channel (ath10k_wmi_put_wmi_channel) */
 STATIC UINT8 *PutChannel(UINT8 *P, UINT32 Freq)
 {
   UINT8 *c = WmiPutTlv (P, TAG_CHANNEL, 24);
@@ -89,7 +113,7 @@ STATIC UINT8 *PutChannel(UINT8 *P, UINT32 Freq)
   c = P32 (c, Freq);
   c = P32 (c, Freq);
   c = P32 (c, 0);
-  c = P32 (c, Freq < 4000 ? MODE_11G : MODE_11A);
+  c = P32 (c, PhyMode (Freq) | (mHt ? CHAN_ALLOW_HT : 0));
   c = P32 (c, (40u << 8) | (40u << 16));
   return P32 (c, 40u << 8);
 }
@@ -216,13 +240,15 @@ STATIC BOOLEAN SendMgmt(CONST UINT8 *Frame, UINT32 Len)
 
 /*
  * PEER_ASSOC (wmi_tlv_peer_assoc_cmd, 76 B) + ARRAY_BYTE legacy rates + ARRAY_BYTE HT rates (none)
- * + VHT_RATE_SET (zeros). Legacy only for now. Rates: 500 kb/s units, BIT(7) on CCK rates
+ * + VHT_RATE_SET (zeros). Ht = the AP's HT Capabilities IE or NULL for legacy. Rates: 500 kb/s units, BIT(7) on CCK rates
  * (ath10k_mac_bitrate_to_rate), i.e. the AP's rates IE with the "basic" bit dropped.
  */
 STATIC BOOLEAN SendPeerAssoc(CONST UINT8 *Mac, UINT32 Aid, UINT32 Caps, CONST UINT8 *Rates, UINT32 NRates,
-                             UINT32 Flags, UINT32 PhyMode)
+                             UINT32 Flags, UINT32 Mode, CONST UINT8 *Ht)
 {
-  UINT8 m[4 + 76 + 4 + 16 + 4 + 4 + 16], *p, *r;
+  STATIC CONST UINT8 density[8] = { 0, 1, 1, 1, 2, 4, 8, 16 };      /* us, ath10k_parse_mpdudensity */
+  UINT8 m[4 + 76 + 4 + 16 + 4 + 8 + 4 + 16], *p, *r;
+  UINT32 htCap = Ht != NULL ? ((Ht[2] | ((UINT32)Ht[3] << 8)) & HT_CAP_OURS) : 0, ampdu = Ht != NULL ? Ht[4] : 0, hl = Ht != NULL ? 8 : 0;
   UINT32 i, rl = ALIGN_VALUE (MIN (NRates, 16), 4);
 
   ZeroMem (m, sizeof (m));
@@ -234,25 +260,28 @@ STATIC BOOLEAN SendPeerAssoc(CONST UINT8 *Mac, UINT32 Aid, UINT32 Caps, CONST UI
   p = P32 (p, Flags);
   p = P32 (p, Caps);
   p = P32 (p, 1);                                    /* listen_intval */
-  p = P32 (p, 0);                                    /* ht_caps */
-  p = P32 (p, 0);                                    /* max_mpdu */
-  p = P32 (p, 0);                                    /* mpdu_density */
-  p = P32 (p, 0);                                    /* rate_caps */
+  p = P32 (p, htCap);                                /* ht_caps */
+  p = P32 (p, Ht != NULL ? (1u << (13 + (ampdu & 3))) - 1 : 0);        /* max_mpdu */
+  p = P32 (p, Ht != NULL ? density[(ampdu >> 2) & 7] : 0);             /* mpdu_density */
+  p = P32 (p, Ht != NULL ? RC_HT | ((htCap & 0x20) ? RC_SGI : 0) : 0); /* rate_caps */
   p = P32 (p, 1);                                    /* nss */
   p = P32 (p, 0);                                    /* vht_caps */
-  p = P32 (p, PhyMode);
+  p = P32 (p, Mode);
   p += 8;                                            /* ht_info[2] */
   p = P32 (p, MIN (NRates, 16));                     /* num_legacy_rates */
-  p = P32 (p, 0);                                    /* num_ht_rates */
+  p = P32 (p, hl);                                   /* num_ht_rates */
   r = WmiPutTlv (p, TAG_ARRAY_BYTE, rl);
   for (i = 0; i < NRates && i < 16; i++) {
     UINT8 v = Rates[i] & 0x7F;
     r[i] = (v == 2 || v == 4 || v == 11 || v == 22) ? (UINT8)(v | 0x80) : v;
   }
   p = r + rl;
-  p = WmiPutTlv (p, TAG_ARRAY_BYTE, 0);
+  p = WmiPutTlv (p, TAG_ARRAY_BYTE, hl);
+  for (i = 0; i < hl; i++) {
+    *p++ = (UINT8)i;                                 /* MCS 0..7 */
+  }
   WmiPutTlv (p, TAG_VHT_RATE_SET, 16);
-  return WmiSend (CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + 4 + 16);
+  return WmiSend (CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + hl + 4 + 16);
 }
 
 /* ---------------- 802.11 frames ---------------- */
@@ -354,6 +383,17 @@ STATIC UINT32 BuildAssocReq(UINT8 *F, UINT32 Max)
     *p++ = 1; *p++ = 0; *p++ = 0x00; *p++ = 0x0F; *p++ = 0xAC; *p++ = mReq.Akm;
     *p++ = 0; *p++ = 0;                                                         /* RSN caps */
   }
+  if (mHt) {
+    /* HT Capabilities: HT20, short GI, A-MPDU 64 KB / 8 us, MCS 0..7; WMM information element (HT needs QoS) */
+    STATIC CONST UINT8 ht[] = { 45, 26, (UINT8)HT_CAP_OURS, 0, 0x1B, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0, 0, 0,
+                                0, 0, 0, 0, 0, 0, 0 };
+    STATIC CONST UINT8 wmm[] = { 221, 7, 0x00, 0x50, 0xF2, 0x02, 0x00, 0x01, 0x00 };
+    C_ASSERT (sizeof (ht) == 28 && sizeof (wmm) == 9);
+    CopyMem (p, ht, sizeof (ht));
+    p += sizeof (ht);
+    CopyMem (p, wmm, sizeof (wmm));
+    p += sizeof (wmm);
+  }
   if (mReq.ExtraIeLen != 0 && (UINT32)(p - F) + mReq.ExtraIeLen <= Max) {
     CopyMem (p, mReq.ExtraIe, mReq.ExtraIeLen);
     p += mReq.ExtraIeLen;
@@ -426,11 +466,21 @@ STATIC VOID Begin(VOID)
   if (tim != NULL && tim[1] >= 2 && tim[3] != 0) {
     dtim = tim[3];
   }
+  mHt = CompareMem (mReq.Bssid, mHtMac, 6) == 0 && FindIe (mReq.Body, mReq.BodyLen, 45) != NULL;
   mAssocReqLen = mAssocRespLen = 0;
   mStartResp = FALSE;
   mPtk = FALSE;
   Out ("  t=%u.%03u assoc: %02x:%02x:%02x:**:**:** %u MHz bcn %u dtim %u %a\r\n", T, mReq.Bssid[0], mReq.Bssid[1],
        mReq.Bssid[2], mReq.Freq, bcn, dtim, mReq.Rsn ? "WPA2" : "open");
+  {
+    UINT8 r[16];
+    UINT32 n = ApRates (r), i;
+    Out ("  assoc: %a, AP rates:", mHt ? "802.11n" : "legacy");
+    for (i = 0; i < n; i++) {
+      Out (" %02x", r[i]);
+    }
+    Out ("%a\r\n", FindIe (mReq.Body, mReq.BodyLen, 45) != NULL ? ", HT" : "");
+  }
   SendPsOff ();
   if (!SendVdevStart (mReq.Freq, bcn, dtim)) {
     Fail (-2);
@@ -445,6 +495,7 @@ STATIC VOID OnUp(VOID)
 {
   UINT8 rates[16];
   UINT32 n = ApRates (rates), cap = 0, flags = PEER_FLAG_AUTH;
+  CONST UINT8 *ht = NULL;
 
   if (mAssocRespLen >= 26) {
     cap = (UINT32)mAssocResp[24] | ((UINT32)mAssocResp[25] << 8);
@@ -452,13 +503,20 @@ STATIC VOID OnUp(VOID)
   if (mReq.Rsn) {
     flags |= PEER_FLAG_NEED_PTK_4WAY;
   }
-  SendPeerAssoc (mReq.Bssid, mAid, cap, rates, n, flags, mReq.Freq < 4000 ? MODE_11G : MODE_11A);
+  if (mHt) {
+    flags |= PEER_FLAG_QOS | PEER_FLAG_HT;
+    ht = FindIe (mReq.Body, mReq.BodyLen, 45);
+    if (ht != NULL && ht[1] < 26) {
+      ht = NULL;
+    }
+  }
+  SendPeerAssoc (mReq.Bssid, mAid, cap, rates, n, flags, PhyMode (mReq.Freq), ht);
   SendVdevUp (mAid, mReq.Bssid);
   if (!mReq.Rsn) {
     SendPeerParam (mReq.Bssid, PEER_PARAM_AUTHORIZE, 1);
   }
   mState = A_UP;
-  Out ("  t=%u.%03u *** associated, aid %u ***\r\n", T, mAid);
+  Out ("  t=%u.%03u *** associated, aid %u%a ***\r\n", T, mAid, mHt ? ", 802.11n" : "");
   Step ("associated");
   WlanOnAssocResult (0, mAid, mAssocReq + 24, mAssocReqLen - 24, mAssocResp + 24, mAssocRespLen - 24);
 }
@@ -489,6 +547,11 @@ VOID AssocMgmtRx(CONST UINT8 *F, UINT32 Len)
     Out ("  t=%u.%03u assoc: assoc reply status %u aid %u\r\n", T, v, mAid);
     if (v == 0) {
       OnUp ();
+    } else if ((v == STATUS_DENIED_RATES || v == STATUS_DENIED_NO_HT) && !mHt && FindIe (mReq.Body, mReq.BodyLen, 45) != NULL) {
+      Out ("  assoc: the AP refuses legacy stations, trying 802.11n\r\n");
+      CopyMem (mHtMac, mReq.Bssid, 6);
+      Teardown ();
+      Begin ();
     } else {
       Fail (v);
     }
@@ -624,6 +687,12 @@ BOOLEAN AssocIsUp(VOID)
 CONST UINT8 *AssocBssid(VOID)
 {
   return mReq.Bssid;
+}
+
+/* 802.11n and QoS on the current link */
+BOOLEAN AssocIsHt(VOID)
+{
+  return mHt;
 }
 
 BOOLEAN AssocPtkInstalled(VOID)

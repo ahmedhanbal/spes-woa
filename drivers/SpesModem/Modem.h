@@ -113,6 +113,7 @@ VOID           AssocMgmtRx(CONST UINT8 *F, UINT32 Len);       /* assoc.c (SPES_W
 VOID           AssocEvent(UINT32 Id, CONST UINT8 *Tlvs, UINT32 Len);
 VOID           AssocPoll(VOID);
 BOOLEAN        AssocIsUp(VOID);
+BOOLEAN        AssocIsHt(VOID);                               /* 802.11n + QoS link */
 CONST UINT8   *AssocBssid(VOID);
 BOOLEAN        AssocPtkInstalled(VOID);                       /* pairwise key is in the firmware */
 VOID           HttTxPoll(VOID);                               /* htt.c: drain the data TX queue */
