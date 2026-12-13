@@ -4,6 +4,13 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
 > **LLM / new contributor: start with [`docs/spes/LLM_HANDOVER.md`](docs/spes/LLM_HANDOVER.md).** It has the rules, setup for Ubuntu/WSL2, current state and next steps.
 
+<p align="center">
+  <img src="docs/spes/screenshots/about.png" width="30%" alt="Settings > About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
+  <img src="docs/spes/screenshots/settings.png" width="30%" alt="Windows 11 Settings on the Redmi Note 11">
+  <img src="docs/spes/screenshots/task-manager.png" width="30%" alt="Task Manager showing the Snapdragon 680 with 8 cores">
+</p>
+<p align="center"><i>Windows 11 Pro ARM64 on the Redmi Note 11, running from a USB stick (2026-12-13)</i></p>
+
 ## Status
 
 The UEFI menu boots on spes (display and buttons work). Touch works in the menu. Windows PE (ARM64 22621) boots from the SD card, with working touch input and an on-screen keyboard. Full Windows 11 runs from a USB stick up to the desktop with working touch. Audio, Wi-Fi and GPU acceleration do not work yet. This repo is the starting point: a renamed copy of the working
