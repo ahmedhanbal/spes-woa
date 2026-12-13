@@ -168,3 +168,14 @@ Storage and boot:
 - Slots: ABL switches by itself when the active slot is unbootable and the other one is successful and not unbootable. Never flip
   only the active bit. `bootctl set-active-boot-slot 1` in Android or OrangeFox selects our menu in `boot_b`.
 - With the GPU driver installed but `C:\spes\umd.enable` missing, dwm.exe crash-loops: black screen with only the cursor.
+
+## 13. Microphone [measured 2026-12-14, `tools/audio/mictest.cs`]
+
+- Main microphone as in mixer_paths.xml "voice-rec-mic": AMIC1 -> ADC1 -> SoundWire VA/TX master port 1 (slave port 0, interval 3,
+  offset 1) -> SWR_MIC0 -> TX macro DEC0 -> AFE port 0xB037 (TX_CODEC_DMA_TX_3), channel mask 1. Second microphone: AMIC3 -> ADC2
+  (input INP3) -> SWR_MIC4 -> DEC1, not tried.
+- DSP: the mirror image of playback. ASM push mode open 0x10DDA (flag 1 << 29) writes into our ring, ADM open with mode 2 (live
+  record), matrix map with matrix id 1 (TX).
+- Bolero 2.1 only: VA_TOP_CSR_SWR_MIC_CTL0..2 (0x0A7300D0/D4/D8) mask 0xEE must be 0xCC. With the reset value 0xEE every sample is 0
+  while the DSP, the DMA and all registers look right. The kernel does this in va_macro_init.
+- In TX_PATH_SEC2 (0x418) bit 0 must be set, otherwise the decimator output is held at 0.
