@@ -1,14 +1,15 @@
 <#
   Build a bootable full Windows 11 ARM64 USB drive for spes. ERASES the drive. Run elevated.
-    build-usb.ps1 -Serial <disk serial> -SizeGB <whole GB> -Iso E:\ -Drivers <folder with SpesTouch\>
+    build-usb.ps1 -Serial <disk serial> -SizeGB <whole GB> -Iso E:\ -Drivers <folder with SpesTouch\> -Hives <folder>
+  <Hives> holds SYSTEM and SOFTWARE from the same image, edited with tools/winpe/hive.py usb (reg load refuses the
+  hives on the USB drive: "The filename or extension is too long"). -Resume keeps an already applied image.
   Only a USB disk that matches both serial and size is touched. 24H2 (26100) and later do not boot on this SoC.
   Windows keeps the phone's internal storage offline (SanPolicy 4).
 #>
 param([Parameter(Mandatory)][string]$Serial, [Parameter(Mandatory)][int]$SizeGB, [string]$Iso = 'E:\',
-      [Parameter(Mandatory)][string]$Drivers, [int]$Index = 2, [string]$Log = "$PSScriptRoot\build-usb.log")
+      [Parameter(Mandatory)][string]$Drivers, [Parameter(Mandatory)][string]$Hives, [switch]$Resume, [int]$Index = 2, [string]$Log = "$PSScriptRoot\build-usb.log")
 $ErrorActionPreference = 'Stop'
 Start-Transcript -Path $Log -Force | Out-Null
-$hives = @()
 function Run($exe) { & $exe @args; if ($LASTEXITCODE) { throw "$exe failed with exit code $LASTEXITCODE" } }
 try {
     $disk = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.SerialNumber.Trim() -eq $Serial -and [math]::Floor($_.Size / 1GB) -eq $SizeGB })
@@ -22,6 +23,15 @@ try {
     foreach ($f in 'SpesTouch.inf', 'SpesTouch.sys', 'spestouch.cat', 'devcon.exe', 'spes-woa-test.cer') {
         if (-not (Test-Path "$Drivers\SpesTouch\$f")) { throw "missing $f" }
     }
+    foreach ($f in 'SYSTEM', 'SOFTWARE') { if (-not (Test-Path "$Hives\$f")) { throw "missing hive $f" } }
+    if ($Resume) {
+        $vol = Get-Partition -DiskNumber $disk.Number | Where-Object DriveLetter
+        $sys = $vol | Where-Object { (Get-Volume -Partition $_).FileSystemLabel -eq 'SPESBOOT' }
+        $win = $vol | Where-Object { (Get-Volume -Partition $_).FileSystemLabel -eq 'SPESWIN' }
+        if (-not $sys -or -not $win -or -not (Test-Path "$($win.DriveLetter):\Windows\System32\ntoskrnl.exe")) { throw 'nothing to resume' }
+        $s = "$($sys.DriveLetter):"; $w = "$($win.DriveLetter):"
+        "RESUME with $s (boot) and $w (Windows)"
+    } else {
     "STEP 1/6 erase and partition disk $($disk.Number): $($disk.FriendlyName)"
     if ($disk.PartitionStyle -ne 'RAW') { Clear-Disk -Number $disk.Number -RemoveData -RemoveOEM -Confirm:$false }
     if ((Get-Disk -Number $disk.Number).PartitionStyle -eq 'RAW') { Initialize-Disk -Number $disk.Number -PartitionStyle GPT }
@@ -33,23 +43,15 @@ try {
     $s = "$($sys.DriveLetter):"; $w = "$($win.DriveLetter):"
     "STEP 2/6 apply $($img.ImageName) (compressed) to $w"
     Run dism.exe /English /Apply-Image "/ImageFile:$wim" "/Index:$Index" "/ApplyDir:$w\" /Compact /CheckIntegrity
+    }
 
     'STEP 3/6 settings'
-    Run reg.exe load HKLM\SPESSYS "$w\Windows\System32\config\SYSTEM"; $hives += 'HKLM\SPESSYS'
-    $c = 'HKLM\SPESSYS\ControlSet001'
-    Run reg.exe add "$c\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 4 /f          # internal disks stay offline
-    Run reg.exe add "$c\Control" /v PortableOperatingSystem /t REG_DWORD /d 1 /f
-    Run reg.exe add "$c\Control" /v BootDriverFlags /t REG_DWORD /d 0x14 /f                        # load the USB stack at boot
-    Run reg.exe add "$c\Control\BitLocker" /v PreventDeviceEncryption /t REG_DWORD /d 1 /f
-    Run reg.exe add "$c\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f                   # keep the blue screen
-    Run reg.exe add "$c\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f
-    Run reg.exe add "$c\Control\Session Manager\Memory Management" /v PagingFiles /t REG_MULTI_SZ /d 'C:\pagefile.sys 1024 1024' /f
-    Run reg.exe load HKLM\SPESSOFT "$w\Windows\System32\config\SOFTWARE"; $hives += 'HKLM\SPESSOFT'
-    Run reg.exe add 'HKLM\SPESSOFT\Microsoft\Windows\CurrentVersion\ReserveManager' /v ShippedWithReserves /t REG_DWORD /d 0 /f
-    Run reg.exe add 'HKLM\SPESSOFT\Microsoft\Windows\CurrentVersion\OOBE' /v BypassNRO /t REG_DWORD /d 1 /f
-    [gc]::Collect()
-    foreach ($h in $hives) { Run reg.exe unload $h }
-    $hives = @()
+    foreach ($f in 'SYSTEM', 'SOFTWARE') {
+        $to = "$w\Windows\System32\config\$f"
+        Copy-Item -Force "$Hives\$f" $to                        # overwrites the contents, keeps the file's permissions
+        if ((Get-FileHash $to).Hash -ne (Get-FileHash "$Hives\$f").Hash) { throw "hive $f was not copied correctly" }
+        Remove-Item -Force "$to.LOG1", "$to.LOG2" -ErrorAction SilentlyContinue
+    }
 
     'STEP 4/6 touch driver and first-start script'
     New-Item -ItemType Directory -Force "$w\spes", "$w\Windows\Panther" | Out-Null
@@ -58,13 +60,32 @@ try {
     Copy-Item -Force "$PSScriptRoot\unattend.xml" "$w\Windows\Panther\unattend.xml"
 
     'STEP 5/6 boot files'
-    Run bcdboot.exe "$w\Windows" /s $s /f UEFI
-    $bcd = "$s\EFI\Microsoft\Boot\BCD"
-    Run bcdedit.exe /store $bcd /set '{default}' testsigning on
-    Run bcdedit.exe /store $bcd /set '{default}' nocrashautoreboot yes
-    Run bcdedit.exe /store $bcd /set '{default}' recoveryenabled no
-    Run bcdedit.exe /store $bcd /set '{default}' sos yes
+    # bcdboot of an x64 host fails for an ARM64 image (193, bad exe format): copy the files and make the BCD here
+    $ms = "$s\EFI\Microsoft\Boot"
+    New-Item -ItemType Directory -Force $ms, "$s\EFI\BOOT" | Out-Null
+    Copy-Item -Recurse -Force "$w\Windows\Boot\EFI\*" $ms
+    foreach ($d in 'Fonts', 'Resources') { Copy-Item -Recurse -Force "$w\Windows\Boot\$d" $ms }
+    Copy-Item -Force "$w\Windows\Boot\EFI\bootmgfw.efi" "$s\EFI\BOOT\BOOTAA64.EFI"
+    $bcd = Join-Path $env:TEMP 'spes-bcd'
+    Remove-Item "$bcd*" -Force -ErrorAction SilentlyContinue
+    Run bcdedit.exe /createstore $bcd
+    Run bcdedit.exe /store $bcd /create '{bootmgr}' /d 'Windows Boot Manager'
+    Run bcdedit.exe /store $bcd /set '{bootmgr}' device "partition=$s"
+    Run bcdedit.exe /store $bcd /set '{bootmgr}' path '\EFI\Microsoft\Boot\bootmgfw.efi'
+    $made = (& bcdedit.exe /store $bcd /create /d 'Windows 11 on spes' /application osloader) -join ' '
+    if ($made -notmatch '\{[0-9a-f-]{36}\}') { throw "no boot entry: $made" }
+    $id = $Matches[0]
+    foreach ($e in @(@('device', "partition=$w"), @('osdevice', "partition=$w"), @('path', '\Windows\system32\winload.efi'),
+                     @('systemroot', '\Windows'), @('locale', 'en-US'), @('nx', 'OptIn'), @('testsigning', 'on'),
+                     @('nocrashautoreboot', 'yes'), @('recoveryenabled', 'no'), @('sos', 'yes'))) {
+        Run bcdedit.exe /store $bcd /set $id $e[0] $e[1]
+    }
+    Run bcdedit.exe /store $bcd /default $id
+    Run bcdedit.exe /store $bcd /displayorder $id
+    Run bcdedit.exe /store $bcd /timeout 0
     Run bcdedit.exe /store $bcd /enum all
+    Copy-Item -Force $bcd "$ms\BCD"
+    if ((Get-FileHash $bcd).Hash -ne (Get-FileHash "$ms\BCD").Hash) { throw 'BCD was not copied correctly' }
     if (-not (Test-Path "$s\EFI\BOOT\BOOTAA64.EFI")) { throw 'BOOTAA64.EFI is missing' }
 
     'STEP 6/6 flush'
@@ -75,7 +96,5 @@ try {
     "RESULT: FAILED: $_"
     $_.ScriptStackTrace
 } finally {
-    [gc]::Collect()
-    foreach ($h in $hives) { & reg.exe unload $h }
     Stop-Transcript | Out-Null
 }

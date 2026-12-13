@@ -5,6 +5,8 @@
   hive.py system <SYSTEM>  partmgr SanPolicy = 4: keep internal disks offline, so Android's storage is never written
   hive.py trust <SOFTWARE> <cert.cer>
                            add a test-signing certificate to Root and TrustedPublisher (PE has no certutil)
+  hive.py usb <SYSTEM> <SOFTWARE>
+                           settings for the full Windows USB drive (tools/winusb/build-usb.ps1)
 """
 import hashlib
 import struct
@@ -12,7 +14,7 @@ import sys
 
 import hivex
 
-REG_BINARY, REG_DWORD = 3, 4
+REG_BINARY, REG_DWORD, REG_MULTI_SZ = 3, 4, 7
 OSLOADER = 0x10200003                    # BCD object type: Windows boot loader
 BOOLEANS = {
     "16000049": 1,                       # testsigning
@@ -60,6 +62,38 @@ def trust(h):
         h.node_set_value(node, {"key": "Blob", "t": REG_BINARY, "value": blob})
 
 
+def put(h, path, name, value):
+    node = h.root()
+    for part in path.split("\\"):
+        node = child(h, node, part)
+    if isinstance(value, int):
+        kind, data = REG_DWORD, struct.pack("<I", value)
+    else:
+        kind, data = REG_MULTI_SZ, (value + "\0\0").encode("utf-16-le")
+    # node_set_value adds or replaces one value and keeps the others
+    h.node_set_value(node, {"key": name, "t": kind, "value": data})
+
+
+def usb(system_path, software_path):
+    h = hivex.Hivex(system_path, write=True)
+    c = "ControlSet001\\"
+    put(h, c + "Services\\partmgr\\Parameters", "SanPolicy", 4)          # internal disks stay offline
+    put(h, c + "Control", "PortableOperatingSystem", 1)
+    put(h, c + "Control", "BootDriverFlags", 0x14)                       # load the USB stack at boot
+    put(h, c + "Control\\BitLocker", "PreventDeviceEncryption", 1)
+    put(h, c + "Control\\CrashControl", "AutoReboot", 0)                  # keep the blue screen
+    put(h, c + "Control\\Session Manager\\Power", "HiberbootEnabled", 0)
+    put(h, c + "Control\\Session Manager\\Memory Management", "PagingFiles", "C:\\pagefile.sys 1024 1024")
+    h.commit(None)
+    h = hivex.Hivex(software_path, write=True)
+    put(h, "Microsoft\\Windows\\CurrentVersion\\ReserveManager", "ShippedWithReserves", 0)
+    put(h, "Microsoft\\Windows\\CurrentVersion\\OOBE", "BypassNRO", 1)
+    h.commit(None)
+
+
+if sys.argv[1] == "usb":
+    usb(sys.argv[2], sys.argv[3])
+    sys.exit(0)
 hive = hivex.Hivex(sys.argv[2], write=True)
 {"bcd": bcd, "system": system, "trust": trust}[sys.argv[1]](hive)
 hive.commit(None)
