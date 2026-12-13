@@ -992,6 +992,9 @@ static volatile UCHAR *g_Dsi;
 static PUCHAR g_BlVa;
 static PHYSICAL_ADDRESS g_BlPa;
 static UCHAR g_Brightness = 100;
+#define BL_MAX              0x7FF
+#define BL_MIN              40              /* v0.46: 0 % stays readable (it was level 1, a black screen) */
+#define BL_LEVEL(Pct)       (BL_MIN + (ULONG)(Pct) * (BL_MAX - BL_MIN) / 100)
 static KMUTEX g_BlLock;
 
 static ULONG DsiRd(ULONG Off) { return READ_REGISTER_ULONG((volatile ULONG *)(g_Dsi + Off)); }
@@ -1094,10 +1097,7 @@ static NTSTATUS APIENTRY BlSet(HANDLE Ctx, UCHAR Pct)
         LogPrint("brightness %u%% stored (screen off)\n", Pct);
         return STATUS_SUCCESS;
     }
-    level = (ULONG)Pct * 0x7FF / 100;
-    if (level < 1) {
-        level = 1;
-    }
+    level = BL_LEVEL(Pct);
     cmd[0] = 0x51;
     cmd[1] = (UCHAR)(level >> 8);
     cmd[2] = (UCHAR)level;
@@ -1113,16 +1113,11 @@ static NTSTATUS APIENTRY BlSet(HANDLE Ctx, UCHAR Pct)
 static VOID BlPanel(BOOLEAN On)
 {
     UCHAR cmd[3];
-    ULONG level = (ULONG)g_Brightness * 0x7FF / 100;
+    ULONG level = On ? BL_LEVEL(g_Brightness) : 0;
     BOOLEAN done;
 
     if (g_Dsi == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
-    }
-    if (!On) {
-        level = 0;
-    } else if (level < 1) {
-        level = 1;
     }
     cmd[0] = 0x51;
     cmd[1] = (UCHAR)(level >> 8);
