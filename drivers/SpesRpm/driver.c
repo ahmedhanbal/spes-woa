@@ -1,5 +1,5 @@
 /*
- * SpesRpm - RPM requests of Redmi Note 12 4G (spes/spes, SM6225 "khaje") under Windows.
+ * SpesRpm - RPM requests of Redmi Note 11 (spes/spes, SM6225 "khaje") under Windows.
  *
  * The RPM (resource power manager) owns the clocks and rails that the AP votes for: the IPA clock
  * (needed before IPA/GSI registers can be touched - SIM / mobile data, docs/P9_sim.md), the GPU

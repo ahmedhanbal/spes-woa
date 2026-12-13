@@ -25,7 +25,7 @@ echo guard> C:\spes\gpuw.guard
 echo Installing. The screen may go black: wait, the phone turns itself off within a minute.
 shutdown /s /t 60 /c "spes: GPU driver installed"
 pnputil /add-driver SpesGpuW\SpesGpuW.inf /install >> %L% 2>&1
-SpesGpuW\devcon.exe status ACPI\TPZG0610 >> %L% 2>&1
+SpesGpuW\devcon.exe status ACPI\*G0610 >> %L% 2>&1
 del C:\spes\gpuw.guard
 echo Done, turning off. Start Windows again with Continue in the menu.
 echo If the screen stays black then: hold Power, pick "Windows without GPU", run undo-gpu.

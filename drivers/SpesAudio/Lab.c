@@ -1,7 +1,7 @@
 /*
  * Lab interface (taudio_ioctl.h): user mode drives the speaker-path bring-up through
  * \\.\SpesAudio while the polling thread keeps the ADSP link alive.
- *  - GPR: IOCTL -> TX ring -> LabPoll() on the polling thread -> GlinkSend("adsp_apps");
+ *  - GPR: IOCTL -> TX ring -> LabPoll() on the polling thread -> GlinkSend("apr_audio_svc");
  *         every GPR packet except our own SPF-state polling -> RX ring -> IOCTL.
  *  - MMIO: mapped per request, only in the allowed ranges.
  *  - I2C: AmpI2cXfer() (amp.c, SpesBattery quiet window).

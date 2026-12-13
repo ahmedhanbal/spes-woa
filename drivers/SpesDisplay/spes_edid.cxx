@@ -1,5 +1,5 @@
 /*
- * spes-woa: EDID 1.4 for the Redmi Note 12 4G panel (m7 38 0c 0a, 1080x2400 DSI video
+ * spes-woa: EDID 1.4 for the Redmi Note 11 panel (m7 38 0c 0a, 1080x2400 DSI video
  * mode). Values from the DTB panel node: h fp/pw/bp 120/28/120, v fp/pw/bp 20/2/10,
  * 60 Hz timing (the panel also does 90/120 Hz), physical 69.5 x 154.6 mm.
  */
@@ -22,7 +22,7 @@ VOID BuildSpesEdid(BYTE* e)
 
     RtlZeroMemory(e, EDID_V1_BLOCK_SIZE);
     RtlCopyMemory(e, header, sizeof(header));
-    e[8] = 0x52; e[9] = 0x1A;            /* manufacturer "TPZ" */
+    e[8] = 0x4E; e[9] = 0x13;            /* manufacturer "SPS" */
     e[10] = 0x25; e[11] = 0x62;          /* product 0x6225 */
     e[16] = 1; e[17] = 2026 - 1990;      /* week, year */
     e[18] = 1; e[19] = 4;                /* EDID 1.4 */
@@ -60,7 +60,7 @@ VOID BuildSpesEdid(BYTE* e)
     d = &e[72];                          /* monitor name */
     d[3] = 0xFC;
     {
-        static const char name[13] = { 'T','o','p','a','z',' ','P','a','n','e','l','\n',' ' };
+        static const char name[13] = { 'R','e','d','m','i',' ','N','o','t','e',' ','1','1' };
         RtlCopyMemory(&d[5], name, sizeof(name));
     }
     e[90 + 3] = 0x10;                    /* dummy descriptors */

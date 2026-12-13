@@ -28,6 +28,8 @@ SpesGpuW.sys = 1,,
 [Standard.NT$ARCH$.10.0...16299]
 %DeviceDesc% = SpesGpuW_Inst, Root\SpesGpuW
 ; step C: ACPI device GPU0 from our UEFI DSDT (uefi/acpi), with the GPU interrupt (GSIV 209)
+%DeviceDesc% = SpesGpuW_Inst, ACPI\SPSG0610
+; the same device in UEFI images built before 2026-12-14
 %DeviceDesc% = SpesGpuW_Inst, ACPI\TPZG0610
 
 [SpesGpuW_Inst]

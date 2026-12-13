@@ -7,7 +7,7 @@
 #include "wpch.h"
 
 SPES_WIFI_DEVICE *g_Wifi;
-const UCHAR g_WifiMac[6] = { 0x02, 0x54, 0x4F, 0x50, 0x41, 0x5A };
+const UCHAR g_WifiMac[6] = { 0x02, 0x53, 0x50, 0x45, 0x53, 0x11 };
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;

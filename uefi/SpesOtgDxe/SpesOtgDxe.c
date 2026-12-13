@@ -1,5 +1,5 @@
 /*
- * SpesOtgDxe - turn on USB OTG VBUS on Redmi Note 12 4G (spes/spes, SM6225).
+ * SpesOtgDxe - turn on USB OTG VBUS on Redmi Note 11 (spes/spes, SM6225).
  *
  * VBUS for USB host mode comes from the TI bq2589x charger boost (I2C 0x6A on
  * QUP0 SE1, GPIO4/5). Qualcomm's UsbPwrCtrlDxe only knows PMIC chargers, so
@@ -802,14 +802,14 @@ STATIC VOID RebootWithReason(UINT8 Reason)
 
 /*
  * "Windows (no GPU)": GPU0 in our DSDT has Name (GPUE, One) and _STA returns 0 when it is zero.
- * Patch the installed DSDT in place: GPUE OneOp -> ZeroOp, and _HID "TPZG0610" -> "TPZX0610"
- * because SpesDisplay yields the panel whenever HKLM\HARDWARE\ACPI\DSDT contains "TPZG0610".
+ * Patch the installed DSDT in place: GPUE OneOp -> ZeroOp, and _HID "SPSG0610" -> "SPSX0610"
+ * because SpesDisplay yields the panel whenever HKLM\HARDWARE\ACPI\DSDT contains "SPSG0610".
  * Both edits lower the byte sum, the checksum byte takes the difference.
  */
 STATIC EFI_STATUS DisableGpu0(VOID)
 {
   STATIC CONST UINT8 Gpue[] = { 0x08, 'G', 'P', 'U', 'E', 0x01 };
-  STATIC CONST UINT8 Hid[]  = { 'T', 'P', 'Z', 'G', '0', '6', '1', '0' };
+  STATIC CONST UINT8 Hid[]  = { 'S', 'P', 'S', 'G', '0', '6', '1', '0' };
   EFI_ACPI_2_0_ROOT_SYSTEM_DESCRIPTION_POINTER *rsdp = NULL;
   EFI_ACPI_DESCRIPTION_HEADER *xsdt, *dsdt = NULL;
   EFI_ACPI_2_0_FIXED_ACPI_DESCRIPTION_TABLE *fadt;

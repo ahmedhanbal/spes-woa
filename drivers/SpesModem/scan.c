@@ -66,7 +66,7 @@ STATIC CONST UINT16 mFreqs[] = {
 #define NFREQ ARRAY_SIZE (mFreqs)
 
 /* locally administered unicast ("SPES"); the real one lives in Android's persist (wlan_mac.bin) */
-STATIC CONST UINT8 mOurMac[6] = { 0x02, 0x54, 0x4F, 0x50, 0x41, 0x5A };
+STATIC CONST UINT8 mOurMac[6] = { 0x02, 0x53, 0x50, 0x45, 0x53, 0x11 };
 
 typedef struct { UINT8 Bssid[6]; CHAR8 Ssid[33]; UINT8 Chan; INT8 Rssi; UINT16 Seen; } BSS;
 

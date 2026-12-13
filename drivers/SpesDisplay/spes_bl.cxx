@@ -194,7 +194,7 @@ NTSTATUS SpesBlQueryInterface(PQUERY_INTERFACE Qi)
 }
 
 /* ---- step C2 of the GPU work (docs/P8_gpu.md) ------------------------------------
- * When the UEFI DSDT has the GPU0 device (TPZG0610, RAM-booted test image), SpesGpuW is the POST
+ * When the UEFI DSDT has the GPU0 device (SPSG0610, RAM-booted test image), SpesGpuW is the POST
  * display adapter and owns the panel: SpesDisplay then reports its monitor as disconnected so the
  * two drivers never scan out into the same framebuffer. The flashed UEFI has no GPU0, so normal
  * boots are unchanged. Dxgkrnl/ACPI publish the tables in HKLM\HARDWARE\ACPI (rebuilt every boot).
@@ -203,7 +203,7 @@ NTSTATUS SpesBlQueryInterface(PQUERY_INTERFACE Qi)
 static BOOLEAN FindInValue(HANDLE Key)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"00000000");
-    static const CHAR pat[] = "TPZG0610";
+    static const CHAR pat[] = "SPSG0610";
     ULONG len = 0, i;
     PKEY_VALUE_PARTIAL_INFORMATION v;
     BOOLEAN found = FALSE;
@@ -285,6 +285,6 @@ VOID SpesCheckGpuOwner(VOID)
     /* DSDT\<OEM>\<table>\<revision>, value 00000000 = the table */
     g_SpesGpuOwnsPanel = SearchKey(NULL, L"\\Registry\\Machine\\HARDWARE\\ACPI\\DSDT", 3) &&
                           !FileExists(L"\\??\\C:\\spes\\td.keep");
-    LogPrint("GPU0 (TPZG0610) in the DSDT: %s\n", g_SpesGpuOwnsPanel ?
+    LogPrint("GPU0 (SPSG0610) in the DSDT: %s\n", g_SpesGpuOwnsPanel ?
              "yes -> SpesGpuW owns the panel, monitor reported disconnected" : "no (or td.keep)");
 }

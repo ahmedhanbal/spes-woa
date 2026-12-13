@@ -1,5 +1,5 @@
 /*
- * Redmi Note 12 4G (spes, SM6225) battery hardware: QUP0 SE1 I2C with the
+ * Redmi Note 11 (spes, SM6225) battery hardware: QUP0 SE1 I2C with the
  * sm5602 fuel gauge (0x71) and the bq2589x-compatible charger (0x6A).
  * Register formulas from Xiaomi's "nopmi" stack (spes kernel, drivers/power/supply/nopmi).
  */

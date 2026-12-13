@@ -1,5 +1,5 @@
 /*
- * SpesButtons - Power, Vol- and Vol+ keys of Redmi Note 12 4G (spes, SM6225) as HID.
+ * SpesButtons - Power, Vol- and Vol+ keys of Redmi Note 11 (spes, SM6225) as HID.
  *
  * Power and Vol- are PM6125 PON inputs (KPDPWR, RESIN): PON INT_RT_STS (SID 0, 0x810),
  * bit0 KPDPWR, bit1 RESIN. Vol+ is PM6125 GPIO5 (stock DT gpio_keys/vol_up, active low,

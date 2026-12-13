@@ -37,7 +37,7 @@ typedef struct { CHAR8 Name[16]; UINT32 Value; } SMP2P_ENTRY;
 #define MDT_RELOCATABLE   (1u << 27)
 
 #define ADSP_CARVE_PA     0x53800000u        /* DT pil_adsp_region */
-#define ADSP_CARVE_SIZE   0x02300000u
+#define ADSP_CARVE_SIZE   0x02E00000u        /* spes; topaz 0x02300000 */
 #define SMP2P_MAGIC       0x504D5324u        /* "$SMP" */
 #define SMP2P_MAX_ENTRY   16
 #define SMEM_ITEM_ADSP_CRASH 423             /* Linux qcom_q6v5 crash_reason_smem for adsp */

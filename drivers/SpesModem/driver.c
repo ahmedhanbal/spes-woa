@@ -1,5 +1,5 @@
 /*
- * SpesModem: boots the modem DSP (MPSS) of Redmi Note 12 4G through TrustZone PAS and serves
+ * SpesModem: boots the modem DSP (MPSS) of Redmi Note 11 through TrustZone PAS and serves
  * what it needs from the apps side (SMP2P, GLINK/QRTR, pd-mapper, tftp, rmtfs, WLFW handshake),
  * so the WCN3990 WLAN firmware comes up. Root-enumerated KMDF driver, one polling system thread.
  * The modem code is ported from uefi/SpesOtgDxe (see compat.h / Modem.h).

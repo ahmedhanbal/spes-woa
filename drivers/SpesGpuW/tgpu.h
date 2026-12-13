@@ -1,5 +1,5 @@
 /*
- * SpesGpuW - WDDM driver for the Adreno 610 of Redmi Note 12 4G (spes, SM6225).
+ * SpesGpuW - WDDM driver for the Adreno 610 of Redmi Note 11 (spes, SM6225).
  * Stage G2 step A (docs/P8_gpu.md): render-only adapter; the UMD (Mesa freedreno through
  * d3d10umd) talks to it with escapes that carry the Linux msm DRM ioctls (spesgpu_escape.h).
  *

@@ -1,5 +1,5 @@
 /*
- * SpesSpeaker: Windows audio endpoint (ACX 1.0 render circuit) for the Redmi Note 12 4G speaker.
+ * SpesSpeaker: Windows audio endpoint (ACX 1.0 render circuit) for the Redmi Note 11 speaker.
  *
  * The ADSP is booted and kept alive by SpesAudio; this driver talks to it through SpesAudio's
  * \\.\SpesAudio interface (GPR packets, MMIO in known LPASS blocks, I2C on QUP0 SE1). The audio path

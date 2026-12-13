@@ -1,5 +1,5 @@
 /*
- * Redmi Note 12 4G (spes/spes, SM6225 "khaje") hardware addresses.
+ * Redmi Note 11 (spes/spes, SM6225 "khaje") hardware addresses.
  * Sources: vendor DTB (/sys/firmware/fdt), MiCode spes-t-oss
  * drivers/clk/qcom/gcc-khaje.c, drivers/pinctrl/qcom/pinctrl-khaje.c,
  * include/linux/qcom-geni-se.h, drivers/i2c/busses/i2c-qcom-geni.c.

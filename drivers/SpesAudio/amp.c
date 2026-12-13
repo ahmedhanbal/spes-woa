@@ -1,7 +1,6 @@
 /*
- * Speaker amp detection (P9 step A4), read-only. The spes dtbo (board-id 0x30022) lists three
- * amps on QUP0 SE1 I2C, chosen at probe time by the stock kernel: fs16xx @0x34, aw87xxx @0x59,
- * sia81xx @0x2b (sound card default "sia81x9", one-wire mode); shared reset GPIO 106.
+ * Speaker amps. The spes DT has two aw87xxx on QUP0 SE1 I2C: 0x58 (reset GPIO 106) and 0x5B (reset GPIO 35).
+ * The probe releases the resets and reads the chip ids, it writes nothing to the amps.
  *
  * SpesBattery owns that GENI SE (configured it, polls it from its thread about once a second)
  * and there is no lock between drivers. So: no SE init here, only register reads/writes of
@@ -183,12 +182,30 @@ STATIC CONST CHAR8 *Res(UINT32 R)
   return n[R & 3];
 }
 
+/* reset line high (TLMM GPIO, function 0, output) unless it already is */
+STATIC VOID AmpReset(UINT32 Pin, UINT32 Tile)
+{
+  UINTN r = (UINTN)MapPhys (0x00400000u + Tile + Pin * 0x1000u, SIZE_4KB, FALSE);
+  UINT32 ctl, io;
+
+  if (r == 0) {
+    return;
+  }
+  ctl = MmioRead32 (r);
+  io  = MmioRead32 (r + 4);
+  if ((ctl & (1u << 9)) == 0 || (io & 2) == 0) {
+    MmioWrite32 (r + 4, 2);
+    MmioWrite32 (r, (ctl & ~0x3Fu) | (1u << 9));  /* no pull, GPIO, output; drive strength and egpio bits kept */
+  }
+  Out ("  amp reset gpio%u: ctl %08x io %08x -> %08x %08x\r\n", Pin, ctl, io, MmioRead32 (r), MmioRead32 (r + 4));
+  UnmapPhys ((VOID *)r, SIZE_4KB);
+}
+
 VOID AmpProbe(VOID)
 {
   STATIC CONST struct { UINT8 Addr; CONST CHAR8 *Name; UINT8 Reg; UINT8 Len; } probe[] = {
-    { 0x34, "fs16xx (FourSemi), id reg 0x03", 0x03, 2 },
-    { 0x59, "aw87xxx (Awinic), chip id reg 0x00", 0x00, 1 },
-    { 0x2B, "sia81xx (SI-in), reg 0x00", 0x00, 1 },
+    { 0x58, "aw87xxx (Awinic), chip id reg 0x00", 0x00, 1 },
+    { 0x5B, "aw87xxx (Awinic), chip id reg 0x00", 0x00, 1 },
   };
   UINT32 i, r[ARRAY_SIZE (probe)];
   UINT8 v[ARRAY_SIZE (probe)][4];
@@ -205,6 +222,10 @@ VOID AmpProbe(VOID)
     Out ("  no quiet window on the bus within 5 s: skipped\r\n");
     return;
   }
+  /* the amps answer only out of reset; the stock driver also leaves both lines high */
+  AmpReset (106, 0x00500000u);                  /* SOUTH, amp 0x58 */
+  AmpReset (35, 0x00900000u);                   /* EAST, amp 0x5B */
+  KeStallExecutionProcessor (2000);
   /* all transfers back to back inside the quiet window (< 2 ms) */
   KeRaiseIrql (DISPATCH_LEVEL, &irql);
   for (i = 0; i < ARRAY_SIZE (probe); i++) {

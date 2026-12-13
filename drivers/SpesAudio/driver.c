@@ -1,5 +1,5 @@
 /*
- * SpesAudio: boots the ADSP (LPASS) of Redmi Note 12 4G through TrustZone PAS and talks to it
+ * SpesAudio: boots the ADSP (LPASS) of Redmi Note 11 through TrustZone PAS and talks to it
  * over SMP2P + GLINK (QRTR with pd-mapper, GPR for AudioReach). Step 1 of sound (docs/P9_audio.md).
  * Root-enumerated KMDF driver, one polling system thread (see Audio.h).
  *
@@ -10,7 +10,7 @@
 #include <wdf.h>
 #include "Audio.h"
 
-#define SPES_AUDIO_VERSION "v0.5.4"
+#define SPES_AUDIO_VERSION "v0.6 (spes: APR)"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;

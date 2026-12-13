@@ -1,5 +1,5 @@
 /*
- * SpesAudio: ADSP (LPASS Hexagon) bring-up for sound on Redmi Note 12 4G (khaje / SM6225).
+ * SpesAudio: ADSP (LPASS Hexagon) bring-up for sound on Redmi Note 11 (khaje / SM6225).
  * Infrastructure (compat.h, port.c, log.c, fileio.c, Smem.c, smc.asm) is copied from
  * drivers/SpesModem and keeps its names (ModemOut, ModemMapInit, gModemStop, ...).
  * Facts (stock DT): remoteproc-adsp PAS id 1, carveout 0x53800000+0x2300000 (inside the UEFI
@@ -71,7 +71,7 @@ VOID           QrtrInit(VOID);
 VOID           QrtrPoll(VOID);
 VOID           QrtrSummary(VOID);
 
-/* Gpr.c: GPR (AudioReach packet router) on adsp_apps */
+/* Apr.c: APR (the packet router of the Elite audio firmware) on apr_audio_svc. Names kept from Gpr.c of topaz (AudioReach). */
 VOID           GprInit(VOID);
 VOID           GprPoll(VOID);
 VOID           GprSummary(VOID);

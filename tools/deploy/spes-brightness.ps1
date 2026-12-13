@@ -2,12 +2,12 @@
 # SpesDisplay answers DXGK_BRIGHTNESS_INTERFACE, but monitor.sys only creates WmiMonitorBrightness for an internal
 # connector or when the monitor's driver key has BrightnessControl bit0 = 1 (SpesDisplay cannot report an internal
 # connector: dxgkrnl rejects it for a non-POST adapter). Run elevated after SpesDisplay has started once
-# (the monitor DISPLAY\TPZ6225 must exist), then reboot (the value is read when the monitor devnode starts).
+# (the monitor DISPLAY\SPS6225 must exist), then reboot (the value is read when the monitor devnode starts).
 # Undo: -Remove. Docs: docs/NOTES_brightness.md
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
-$mons = Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'DISPLAY\TPZ6225*' }
-if (-not $mons) { Write-Host 'No DISPLAY\TPZ6225 monitor found: install/start SpesDisplay first.'; exit 1 }
+$mons = Get-PnpDevice -Class Monitor -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'DISPLAY\SPS6225*' }
+if (-not $mons) { Write-Host 'No DISPLAY\SPS6225 monitor found: install/start SpesDisplay first.'; exit 1 }
 foreach ($m in $mons) {
     $drv = (Get-PnpDeviceProperty -InstanceId $m.InstanceId -KeyName DEVPKEY_Device_Driver -ErrorAction SilentlyContinue).Data
     if (-not $drv) { Write-Host "$($m.InstanceId): no driver key (ghost device), skipped"; continue }

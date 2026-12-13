@@ -1359,7 +1359,7 @@ DefinitionBlock ("", "DSDT", 2, "QCOMM ", "SM6225 ", 0x00000003)
             // spes-woa: Adreno 610 for the SpesGpuW WDDM driver. A real interrupt resource lets
             // Dxgkrnl's GPU scheduler (VidSch) drive the adapter; the root-enumerated device never got
             // SubmitCommand (docs/P8_gpu.md step C1).
-            Name (_HID, "TPZG0610")
+            Name (_HID, "SPSG0610")
             Name (_UID, Zero)
             Name (_CCA, Zero)
             Name (_CRS, ResourceTemplate ()
@@ -1368,7 +1368,7 @@ DefinitionBlock ("", "DSDT", 2, "QCOMM ", "SM6225 ", 0x00000003)
                 Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive, ,, ) { 0x000000D1 }  // GIC SPI 177
             })
             // SpesOtgDxe "Windows (no GPU)" patches this OneOp to ZeroOp and the _HID string
-            // above to "TPZX0610" in the installed DSDT (SpesDisplay then keeps the panel).
+            // above to "SPSX0610" in the installed DSDT (SpesDisplay then keeps the panel).
             Name (GPUE, One)
             Method (_STA, 0, NotSerialized)
             {

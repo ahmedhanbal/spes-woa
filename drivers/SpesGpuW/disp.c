@@ -1,5 +1,5 @@
 /*
- * Step C2 (docs/P8_gpu.md): the display side of SpesGpuW on the ACPI device GPU0 (TPZG0610).
+ * Step C2 (docs/P8_gpu.md): the display side of SpesGpuW on the ACPI device GPU0 (SPSG0610).
  * Dxgkrnl treats an ACPI-enumerated display adapter as the platform GPU that owns the internal
  * panel, so this adapter has 1 VidPN source and 1 target (the DSI panel, 1080x2400 XRGB8888).
  *
@@ -632,7 +632,7 @@ static VOID BuildEdid(UCHAR *e)
 {
     static const UCHAR header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
     static const UCHAR chroma[10] = { 0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54 };
-    static const char name[13] = { 'T','o','p','a','z',' ','P','a','n','e','l','\n',' ' };
+    static const char name[13] = { 'R','e','d','m','i',' ','N','o','t','e',' ','1','1' };
     const ULONG hActive = 1080, hFp = 120, hSync = 28, hBp = 120;
     const ULONG vActive = 2400, vFp = 20, vSync = 2, vBp = 10;
     const ULONG hBlank = hFp + hSync + hBp, vBlank = vFp + vSync + vBp;
@@ -643,7 +643,7 @@ static VOID BuildEdid(UCHAR *e)
 
     RtlZeroMemory(e, 128);
     RtlCopyMemory(e, header, sizeof(header));
-    e[8] = 0x52; e[9] = 0x1A;                       /* "TPZ" */
+    e[8] = 0x4E; e[9] = 0x13;                       /* "SPS" */
     e[10] = 0x25; e[11] = 0x62;                     /* 0x6225 */
     e[16] = 1; e[17] = 2026 - 1990;
     e[18] = 1; e[19] = 4;

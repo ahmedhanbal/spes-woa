@@ -1,5 +1,5 @@
 /*
- * SpesBacklight - panel brightness of Redmi Note 12 4G (spes, SM6225) under Windows.
+ * SpesBacklight - panel brightness of Redmi Note 11 (spes, SM6225) under Windows.
  *
  * The panel (stock DT qcom,mdss_dsi_panel_m7_38_0c_0a_fhdp_video, AMOLED, DSC, video mode) takes
  * its brightness as a DCS command: bl_ctrl_dcs, levels 1..0x7FF, bl-inverted-dbv = value sent MSB

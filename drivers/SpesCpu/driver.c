@@ -1,5 +1,5 @@
 /*
- * SpesCpu - CPU frequency of Redmi Note 12 4G (spes, SM6225) under Windows.
+ * SpesCpu - CPU frequency of Redmi Note 11 (spes, SM6225) under Windows.
  *
  * There is no Qualcomm PEP/PPM in this port, so nothing drives DVFS and the cores stay at the
  * level the bootloader left. The SoC's CPU frequency hardware (stock DT "qcom,cpufreq-hw") has one

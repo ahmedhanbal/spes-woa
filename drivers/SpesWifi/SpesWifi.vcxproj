@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  SpesWifi: WiFiCx (1.0) + NetAdapterCx (2.2) client driver for the WCN3950 of Redmi Note 12 4G.
+  SpesWifi: WiFiCx (1.0) + NetAdapterCx (2.2) client driver for the WCN3950 of Redmi Note 11.
   The WLAN core (modem boot, GLINK/QRTR, WLFW, CE/HTC/WMI/HTT, scan) is compiled from ../SpesModem
   with SPES_WIFICX; the w*.cpp files are the WiFiCx front end (based on the WDK wificx sample).
   Versions match Windows 11 22H2/23H2 (22631): KMDF 1.33, NetAdapterCx 2.2, WiFiCx 1.0.

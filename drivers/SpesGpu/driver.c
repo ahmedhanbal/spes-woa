@@ -1,5 +1,5 @@
 /*
- * SpesGpu - Adreno 610 bring-up (stage G1, docs/P8_gpu.md) on Redmi Note 12 4G (spes, SM6225).
+ * SpesGpu - Adreno 610 bring-up (stage G1, docs/P8_gpu.md) on Redmi Note 11 (spes, SM6225).
  *
  * v0.1 logged the clock tree: the bootloader leaves the GPU fully off (both GDSCs collapsed, all
  * GPU CC clocks off, PLLs unconfigured). v0.2 powers it up the way Linux does for A610 (gdsc.c
