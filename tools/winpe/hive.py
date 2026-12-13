@@ -7,6 +7,8 @@
                            add a test-signing certificate to Root and TrustedPublisher (PE has no certutil)
   hive.py usb <SYSTEM> <SOFTWARE>
                            settings for the full Windows USB drive (tools/winusb/build-usb.ps1)
+  hive.py internal <SYSTEM> <SOFTWARE>
+                           the same for Windows on the phone's own storage (tools/winufs/build-ufs.ps1)
 """
 import hashlib
 import struct
@@ -74,12 +76,13 @@ def put(h, path, name, value):
     h.node_set_value(node, {"key": name, "t": kind, "value": data})
 
 
-def usb(system_path, software_path):
+def full(system_path, software_path, portable):
     h = hivex.Hivex(system_path, write=True)
     c = "ControlSet001\\"
-    put(h, c + "Services\\partmgr\\Parameters", "SanPolicy", 4)          # internal disks stay offline
-    put(h, c + "Control", "PortableOperatingSystem", 1)
-    put(h, c + "Control", "BootDriverFlags", 0x14)                       # load the USB stack at boot
+    put(h, c + "Services\\partmgr\\Parameters", "SanPolicy", 4)          # internal disks stay offline, except the one Windows runs from
+    if portable:
+        put(h, c + "Control", "PortableOperatingSystem", 1)
+        put(h, c + "Control", "BootDriverFlags", 0x14)                   # load the USB stack at boot
     put(h, c + "Control\\BitLocker", "PreventDeviceEncryption", 1)
     put(h, c + "Control\\CrashControl", "AutoReboot", 0)                  # keep the blue screen
     put(h, c + "Control\\Session Manager\\Power", "HiberbootEnabled", 0)
@@ -91,8 +94,8 @@ def usb(system_path, software_path):
     h.commit(None)
 
 
-if sys.argv[1] == "usb":
-    usb(sys.argv[2], sys.argv[3])
+if sys.argv[1] in ("usb", "internal"):
+    full(sys.argv[2], sys.argv[3], sys.argv[1] == "usb")
     sys.exit(0)
 hive = hivex.Hivex(sys.argv[2], write=True)
 {"bcd": bcd, "system": system, "trust": trust}[sys.argv[1]](hive)
