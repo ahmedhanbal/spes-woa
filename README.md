@@ -6,7 +6,7 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
 ## Status
 
-The UEFI menu boots on spes (display and buttons work). Touch works in the menu. Windows PE (ARM64 22621) boots from the SD card, with working touch input and an on-screen keyboard. USB sticks are detected in the UEFI menu; booting from USB is untested. This repo is the starting point: a renamed copy of the working
+The UEFI menu boots on spes (display and buttons work). Touch works in the menu. Windows PE (ARM64 22621) boots from the SD card, with working touch input and an on-screen keyboard. USB storage works in the UEFI menu and in Windows PE; booting from USB is untested. This repo is the starting point: a renamed copy of the working
 [topaz-woa](https://github.com/MakrSas/topaz-woa) port (Redmi Note 12 4G, same SoC family), plus the
 spes data collected so far.
 
