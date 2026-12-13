@@ -1,0 +1,64 @@
+;
+; SpesAudio.inf - ADSP (LPASS) bring-up for sound on Redmi Note 12 4G (spes/spes, SM6225)
+; Root-enumerated KMDF driver: TrustZone PAS boot, SMP2P, GLINK/QRTR, pd-mapper, GPR.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesAudio.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesAudio.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesAudio_Device, Root\SpesAudio
+
+[SpesAudio_Device.NT]
+CopyFiles = SpesAudio_CopyFiles
+
+[SpesAudio_CopyFiles]
+SpesAudio.sys
+
+; admin + SYSTEM only: the lab interface (\\.\SpesAudio) pokes hardware
+[SpesAudio_Device.NT.HW]
+AddReg = SpesAudio_Security
+
+[SpesAudio_Security]
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[SpesAudio_Device.NT.Services]
+AddService = SpesAudio, 0x00000002, SpesAudio_Service
+
+[SpesAudio_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesAudio.sys
+
+[SpesAudio_Device.NT.Wdf]
+KmdfService = SpesAudio, SpesAudio_WdfSection
+
+[SpesAudio_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesAudio Installation Disk"
+DeviceDesc       = "Audio DSP (Redmi Note 12 4G)"
+ServiceName      = "SpesAudio"

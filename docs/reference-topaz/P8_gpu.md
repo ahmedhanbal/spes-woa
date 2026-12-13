@@ -1181,3 +1181,19 @@ once it scans out: PnP waits for CDD/DWM even with dwm killed; new .sys only via
   DDR clock is not the limit (or the bootloader already left it high); the blurred touch drag is
   limited by how our GPU stack renders it. Next: per-frame GPU time and what the blur passes cost
   in the Mesa UMD (GMEM vs sysmem / bypass rendering, UBWC, resolve copies).
+- TopazGpuW v0.49 (display): the gpuw-vsync work (v0.45.1..v0.45.5: vsync tick tolerance + 1 ms timer
+  resolution, one flip completion per vsync period, 1 s wall-clock fps stats) ported onto v0.48
+  (rotation) - the disp.c diff e107db5..gpuw-vsync applied cleanly. Not yet run on the phone (it runs
+  v0.45.5 from gpuw-vsync; v0.46/v0.47 had BSODs, v0.48 is untested there). Branch gpuw-vsync is kept
+  as the record of the tested v0.45.x builds.
+- v0.49 on the phone (2026-10-04): black screen - dxgkrnl kept calling SetVidPnSourceVisibility(0) in a
+  loop after EnumVidPnCofuncModality (the rotation work, v0.46+, never ran cleanly on the phone).
+  User decision: TopazGpuW in display/main goes back to v0.45.5 (= branch gpuw-vsync, the tested build
+  with the vsync/flip fixes); v0.46..v0.49 (rotation) dropped. Their commits stay in history
+  (a4c977c, 867ce4e, 3cab8db, 019e570) if rotation is attempted again. Phone: v0.45.5 restored,
+  the v0.49 binary kept as C:\Windows\System32\drivers\TopazGpuW.sys.v049-black.
+- Screen off (2026-10-04): Windows only hides the source (SetVidPnSourceVisibility 0) - the panel kept
+  its backlight and showed the old boot picture (spinner). v0.45.6: backlight 0 (DCS 0x51) on hide,
+  user level on show; v0.45.7: brightness changes while hidden are only stored (Windows dims after
+  hiding, which lit the panel again); v0.45.8: the boot framebuffer is cleared once (first visibility
+  call, PASSIVE) because a scanout fallback to it still flashed the spinner for a moment. User: OK, kept.
