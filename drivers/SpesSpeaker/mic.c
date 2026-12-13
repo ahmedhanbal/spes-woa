@@ -520,7 +520,7 @@ static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit)
 NTSTATUS MicCreateCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
 {
     PACXCIRCUIT_INIT init;
-    ACXCIRCUIT circuit;
+    ACXCIRCUIT circuit = NULL;
     WDF_OBJECT_ATTRIBUTES attr;
     PCSTR step = "elements";
     NTSTATUS status;
