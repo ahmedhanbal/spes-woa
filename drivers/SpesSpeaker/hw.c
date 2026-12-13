@@ -1,9 +1,12 @@
 /*
- * Hardware side: the lab scripts of docs/P9_audio.md ("FIRST SOUND") in C, through SpesAudio (ta.c).
- *   first Prepare: codec bring-up once (bringup.ps1 + smmu_audio.ps1 + rx_stock.ps1 + wcd_aux.ps1)
- *   Prepare: MEM_MAP ring + pos buffer, graph SH_MEM_PULL_MODE -> CODEC_DMA_SINK (RX_CODEC_DMA_RX_1)
- *   Run:     (prepare again after a stop) start, first time SoundWire ports + AUX PA, amp on, unmute
- *   Pause:   amp off, mute, stop;  Release: close graph, unmap
+ * Hardware side for the Elite audio firmware of spes (APR: AFE, ADM, ASM services). Codec, SoundWire and SMMU steps are the
+ * ones proven on topaz (docs/reference-topaz/P9_audio.md); the DSP commands follow the stock kernel of spes
+ * (techpack/audio/dsp/q6afe.c, q6adm.c, q6asm.c: q6asm_open_shared_io = "pull mode", the DSP reads our ring by itself).
+ *   first Prepare: clocks and codec bring-up once
+ *   Prepare: AFE port RX_CODEC_DMA_RX_1 config + start, ASM pull-mode stream, ADM device, routing
+ *   Run:     first time SoundWire ports + AUX PA; stream run, amp on, unmute
+ *   Pause:   amp off, mute, stream pause;  Release: close everything, port stop
+ * Output: the AUX speaker only (amp 0x58). The second one hangs on the EAR output (amp 0x5B), not used yet.
  * Position: the DSP writes {frame counter, read index, ts} into the pos buffer (read at DISPATCH).
  */
 #include "tspk.h"
@@ -18,24 +21,38 @@
 #define LPI_TLMM   0x0A7C0000ULL
 #define SMMU       0x0C600000ULL
 
-#define SG    0x4001
-#define CONT  0x4101
-#define DMA   0x7001
-#define PULL  0x7002
+#define SVC_AFE   4
+#define SVC_ASM   7
+#define SVC_ADM   8
 
-#define APM_GRAPH_OPEN    0x01001000
-#define APM_GRAPH_PREPARE 0x01001001
-#define APM_GRAPH_START   0x01001002
-#define APM_GRAPH_STOP    0x01001003
-#define APM_GRAPH_CLOSE   0x01001004
-#define APM_SET_CFG       0x01001006
-#define APM_MEM_MAP       0x0100100C
-#define APM_MEM_UNMAP     0x0100100D
+#define AFE_VOTE_LPASS_HW       0x000100F4
+#define AFE_SVC_SET_PARAM_V1    0x000100F3
+#define AFE_SVC_SET_PARAM_V2    0x000100FC
+#define AFE_PORT_SET_PARAM_V2   0x000100EF
+#define AFE_PORT_SET_PARAM_V3   0x000100FA
+#define AFE_PORT_START          0x000100E5
+#define AFE_PORT_STOP           0x000100E6
+#define ASM_OPEN_PULL_WRITE     0x00010DD9
+#define ASM_RUN_V2              0x00010DAA
+#define ASM_PAUSE               0x00010BD3
+#define ASM_CLOSE               0x00010BCD
+#define ADM_OPEN_V8             0x0001036A
+#define ADM_OPEN_V8_RSP         0x0001036B
+#define ADM_CLOSE_V5            0x00010327
+#define ADM_MATRIX_MAP_V5       0x00010325
 
-static BOOLEAN  g_CodecUp, g_PortsUp, g_GraphOpen, g_Stopped, g_Running;
+#define AFE_PORT_RX1            0xB032          /* RX_CODEC_DMA_RX_1 */
+#define ASM_PORT                0x0101          /* session 1, stream 1 */
+#define AMP_SPK                 0x58
+
+/* stock "RX_RX2 Digital Volume" for the speaker is 79 = -5 dB: Windows' 0 dB is that level, never more */
+#define VOL_STOCK_DB            5
+
+static BOOLEAN  g_CodecUp, g_PortsUp, g_Stopped, g_Running;
 static PULONG   g_PosVa;                       /* 4 KiB DSP position buffer */
 static PHYSICAL_ADDRESS g_PosPa;
-static ULONG    g_RingMap, g_PosMap;           /* DSP mem map handles */
+static BOOLEAN  g_PortOn, g_AsmOpen;
+static LONG     g_Copp = -1;                   /* ADM device id */
 static ULONG    g_SwrId;
 static LONG     g_VolDb = -30;
 static BOOLEAN  g_Mute;
@@ -49,14 +66,38 @@ static VOID SwrWr(ULONGLONG Master, ULONG Dev, ULONG Reg, ULONG Val)
     TaSleep(1);
 }
 
-static NTSTATUS Prm(const ULONG *Dw, ULONG N)
+/* One AFE parameter (in band). The newer packet with instance ids first, the older one if the firmware refuses it. */
+static NTSTATUS AfeParam(BOOLEAN Port, ULONG Module, ULONG Param, const ULONG *Data, ULONG N)
 {
-    ULONG op = 0, r[4] = { 0 };
-    NTSTATUS status = TaGpr(2, 2, 0x0100100F, TRUE, Dw, N, &op, r, 4, 1000);
+    static BOOLEAN old;
+    ULONG dw[20], k = 0, i;
+    NTSTATUS status = STATUS_UNSUCCESSFUL;
 
-    if (NT_SUCCESS(status) && r[1] != 0) {
-        LogPrint("prm %08x: status %u\r\n", Dw[1], r[1]);
-        status = STATUS_UNSUCCESSFUL;
+    if (!old) {
+        if (Port) {
+            dw[k++] = AFE_PORT_RX1;
+        }
+        dw[k++] = 0; dw[k++] = 0; dw[k++] = 0;                  /* no shared memory */
+        dw[k++] = 16 + 4 * N;
+        dw[k++] = Module; dw[k++] = 0; dw[k++] = Param; dw[k++] = 4 * N;
+        for (i = 0; i < N; i++) {
+            dw[k++] = Data[i];
+        }
+        status = TaApr(SVC_AFE, 0, 0, Port ? AFE_PORT_SET_PARAM_V3 : AFE_SVC_SET_PARAM_V2, dw, k, NULL, NULL, 0, 1000);
+        if (status != STATUS_UNSUCCESSFUL) {
+            return status;
+        }
+    }
+    k = 0;
+    dw[k++] = Port ? (AFE_PORT_RX1 | ((12 + 4 * N) << 16)) : 12 + 4 * N;
+    dw[k++] = 0; dw[k++] = 0; dw[k++] = 0;
+    dw[k++] = Module; dw[k++] = Param; dw[k++] = 4 * N;
+    for (i = 0; i < N; i++) {
+        dw[k++] = Data[i];
+    }
+    status = TaApr(SVC_AFE, 0, 0, Port ? AFE_PORT_SET_PARAM_V2 : AFE_SVC_SET_PARAM_V1, dw, k, NULL, NULL, 0, 1000);
+    if (NT_SUCCESS(status)) {
+        old = TRUE;
     }
     return status;
 }
@@ -118,7 +159,7 @@ static NTSTATUS SmmuAudio(VOID)
 
 static VOID ApplyVolume(VOID)
 {
-    LONG db = g_Mute ? -84 : g_VolDb;
+    LONG db = g_Mute ? -84 : max(g_VolDb - VOL_STOCK_DB, -84);
 
     if (g_CodecUp) {
         TaWr(RX_MACRO + 0x514, (ULONG)db & 0xFF);   /* RX_RX2_RX_VOL_CTL, s8 dB */
@@ -130,22 +171,23 @@ static VOID ApplyVolume(VOID)
 static NTSTATUS CodecBringUp(VOID)
 {
     static const ULONG pins[6] = { 0xD04, 0xD06, 0xD06, 0xD04, 0xD06, 0xD06 };
-    ULONG dw[9], i;
+    ULONG dw[5], op = 0, rsp[2] = { 0 }, i;
     NTSTATUS status;
 
     if (!TaAdspReady()) {
         LogPrint("bring-up: ADSP / APM not ready (C:\\spes\\audio.arm + reboot?)\r\n");
         return STATUS_DEVICE_NOT_READY;
     }
-    /* 1. PRM: DCODEC vote, TX core + TX NPL clocks only (stock) */
-    dw[0] = 2; dw[1] = 0x08001032; dw[2] = 4; dw[3] = 0; dw[4] = 2;
-    status = Prm(dw, 5);
+    /* 1. power vote for the digital codec block, then TX core + TX NPL clocks only (stock: RX and VA run on them) */
+    dw[0] = 4;                                                  /* AFE_LPASS_CORE_HW_DCODEC_BLOCK */
+    RtlCopyMemory(&dw[1], "LPASS_H", 8);                        /* client name, 8 bytes */
+    status = TaApr(SVC_AFE, 0, 0, AFE_VOTE_LPASS_HW, dw, 3, &op, rsp, 2, 1000);
+    LogPrint("bring-up: codec power vote %08x, reply %08x handle %x\r\n", status, op, rsp[0]);
     for (i = 0; i < 2 && NT_SUCCESS(status); i++) {
-        dw[0] = 2; dw[1] = 0x0800102C; dw[2] = 20; dw[3] = 0; dw[4] = 1;
-        dw[5] = 0x30C + i; dw[6] = 19200000; dw[7] = 1; dw[8] = 0;
-        status = Prm(dw, 9);
+        dw[0] = 1; dw[1] = 0x30C + i; dw[2] = 19200000; dw[3] = 1; dw[4] = 1;   /* version, id, Hz, attr 1 | root 0, on */
+        status = AfeParam(FALSE, 0x0001028F, 0x00010290, dw, 5);
     }
-    LogPrint("bring-up: prm votes/clocks %08x\r\n", status);
+    LogPrint("bring-up: votes/clocks %08x\r\n", status);
     if (!NT_SUCCESS(status)) {
         return status;
     }
@@ -245,74 +287,117 @@ static VOID PortsAndPa(VOID)
     LogPrint("ports: rx frame b1 %08x, irq %08x\r\n", TaRd(RX_SWR + 0x105C), TaRd(RX_SWR + 0x200));
 }
 
-static BOOLEAN g_AmpInit;
+/* Profile "Music" for device 1 (aw87xxx_spk_switch) from the phone's own /vendor/firmware/aw87xxx_acf.bin */
+static const UCHAR g_AmpMusic[][2] = {
+    { 0x62, 0xb5 }, { 0x78, 0x39 }, { 0x79, 0xe5 }, { 0x77, 0xc1 }, { 0x77, 0xc1 }, { 0x78, 0x7a }, { 0x79, 0x6c }, { 0x77, 0x81 },
+    { 0x66, 0x69 }, { 0x58, 0xbc }, { 0x02, 0x49 }, { 0x03, 0x0a }, { 0x04, 0x80 }, { 0x05, 0x08 }, { 0x06, 0x0a }, { 0x07, 0x8b },
+    { 0x08, 0x4e }, { 0x09, 0x0b }, { 0x0a, 0x08 }, { 0x0b, 0x4b }, { 0x0c, 0x03 }, { 0x0d, 0x77 }, { 0x0e, 0x7a }, { 0x0f, 0x51 },
+    { 0x10, 0x58 }, { 0x60, 0x26 }, { 0x61, 0x15 }, { 0x63, 0x5a }, { 0x64, 0xd5 }, { 0x65, 0x57 }, { 0x67, 0x28 }, { 0x68, 0x35 },
+    { 0x69, 0x98 }, { 0x70, 0x1c }, { 0x71, 0x9c }, { 0x72, 0x33 }, { 0x73, 0x40 }, { 0x74, 0x6c }, { 0x01, 0x78 }, { 0xff, 0x40 }
+};
+static const UCHAR g_AmpOff[][2] = { { 0x01, 0x00 } };
 
 static VOID AmpOn(BOOLEAN On)
 {
-    static const UCHAR regs[][2] = { { 1, 0x7c }, { 2, 0x21 }, { 5, 0x01 }, { 3, 0x30 }, { 4, 0xc5 },
-                                     { 6, 0x48 }, { 7, 0x5d }, { 8, 0x8a }, { 9, 0x0e }, { 10, 0xa4 } };
-    ULONG i;
-    NTSTATUS status = STATUS_SUCCESS;
+    ULONG done = 0;
+    NTSTATUS status;
 
-    if (On && !g_AmpInit) {                 /* full playback setup once (each I2C write waits for a bus window) */
-        for (i = 0; i < ARRAYSIZE(regs) && NT_SUCCESS(status); i++) {
-            status = TaI2cWrite(0x2b, regs[i][0], regs[i][1]);
+    if (On) {
+        status = TaI2cList(AMP_SPK, g_AmpMusic, ARRAYSIZE(g_AmpMusic), &done);
+        if (!NT_SUCCESS(status)) {              /* half set up: leave it off */
+            ULONG n;
+            (VOID)TaI2cList(AMP_SPK, g_AmpOff, 1, &n);
         }
-        g_AmpInit = NT_SUCCESS(status);
-    } else if (On) {
-        status = TaI2cWrite(0x2b, 5, 1);
     } else {
-        status = TaI2cWrite(0x2b, 5, 0);
+        status = TaI2cList(AMP_SPK, g_AmpOff, ARRAYSIZE(g_AmpOff), &done);
     }
-    LogPrint("amp %s: %08x\r\n", On ? "on" : "off", status);
+    LogPrint("amp %s: %08x, %u writes\r\n", On ? "on" : "off", status, done);
 }
 
-/* ---------------- DSP graph ---------------- */
+/* ---------------- DSP stream ---------------- */
 
-static NTSTATUS MemMap(PHYSICAL_ADDRESS Pa, ULONG Bytes, ULONG Prop, ULONG *Handle)
+static VOID DspClose(VOID)
 {
-    ULONG base = (ULONG)Pa.QuadPart & ~0xFFFu, end = ((ULONG)Pa.QuadPart + Bytes + 0xFFF) & ~0xFFFu;
-    ULONG dw[5] = { 3 | (1u << 16), Prop, base, 1, end - base }, op = 0, r[4] = { 0 };
-    NTSTATUS status = TaGpr(1, 1, APM_MEM_MAP, FALSE, dw, 5, &op, r, 4, 1000);
+    ULONG port = AFE_PORT_RX1;
 
-    if (NT_SUCCESS(status) && op != 0x02001001) {
-        LogPrint("mem map %x: reply %08x status %u\r\n", base, op, r[1]);
-        status = STATUS_UNSUCCESSFUL;
+    if (g_AsmOpen) {
+        (VOID)TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_CLOSE, NULL, 0, NULL, NULL, 0, 1000);
+        g_AsmOpen = FALSE;
     }
-    *Handle = NT_SUCCESS(status) ? r[0] : 0;
+    if (g_Copp >= 0) {
+        (VOID)TaApr(SVC_ADM, AFE_PORT_RX1, (USHORT)g_Copp, ADM_CLOSE_V5, NULL, 0, NULL, NULL, 0, 1000);
+        g_Copp = -1;
+    }
+    if (g_PortOn) {
+        (VOID)TaApr(SVC_AFE, 0, 0, AFE_PORT_STOP, &port, 1, NULL, NULL, 0, 1000);
+        g_PortOn = FALSE;
+    }
+}
+
+/* struct asm_stream_cmd_open_shared_io, 16-bit PCM, no post processing */
+static NTSTATUS AsmOpen(PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+{
+    ULONG dw[25], k = 0, ring = (ULONG)RingPa.QuadPart, pos = (ULONG)g_PosPa.QuadPart;
+    const ULONG pool = 3 | (1u << 16);          /* SHMEM8_4K pool, one region */
+    NTSTATUS status;
+
+    dw[k++] = 1u << 29;                         /* low latency */
+    dw[k++] = 0 | (16u << 16);                  /* device matrix, 16-bit topology */
+    dw[k++] = 0x00010C68;                       /* NULL_POPP_TOPOLOGY */
+    dw[k++] = 0x00010DDC;                       /* MULTI_CHANNEL_PCM_V3 */
+    dw[k++] = pos;  dw[k++] = 1;  dw[k++] = pool;  dw[k++] = 0;      /* upper half 1 = SMMU stream id offset */
+    dw[k++] = ring; dw[k++] = 1;  dw[k++] = RingBytes;  dw[k++] = pool;  dw[k++] = 0;
+    dw[k++] = 0;                                /* no watermarks */
+    dw[k++] = Channels | (16u << 16);
+    dw[k++] = Rate;
+    dw[k++] = 1 | (16u << 16);                  /* signed, 16-bit words */
+    dw[k++] = Channels == 2 ? (1 | (2u << 8)) : 3;   /* FL FR, or FC */
+    dw[k++] = 0;
+    dw[k++] = pos;  dw[k++] = 1;  dw[k++] = PAGE_SIZE;
+    dw[k++] = ring; dw[k++] = 1;  dw[k++] = (RingBytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+    status = TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_OPEN_PULL_WRITE, dw, k, NULL, NULL, 0, 2000);
+    g_AsmOpen = NT_SUCCESS(status);
     return status;
 }
 
-static VOID MemUnmap(ULONG *Handle)
+/* ADM device (copp) on the port and the route session -> device */
+static NTSTATUS AdmOpen(ULONG Channels, ULONG Rate)
 {
-    if (*Handle != 0) {
-        (VOID)TaApm(APM_MEM_UNMAP, FALSE, Handle, 1, NULL, 0);
-        *Handle = 0;
+    ULONG dw[7], op = 0, rsp[2] = { 0 };
+    NTSTATUS status;
+
+    dw[0] = 0x2000 | (1u << 16);                /* low latency, playback */
+    dw[1] = 0x00010312;                         /* NULL_COPP_TOPOLOGY */
+    dw[2] = AFE_PORT_RX1 | (0xFFFFu << 16);     /* endpoint 1, no endpoint 2 */
+    dw[3] = 0xFFFF;                             /* no endpoint 3, uncompressed */
+    dw[4] = Channels | (16u << 16);
+    dw[5] = Rate;
+    dw[6] = Channels == 2 ? (1 | (2u << 8)) : 3;
+    status = TaApr(SVC_ADM, AFE_PORT_RX1, AFE_PORT_RX1, ADM_OPEN_V8, dw, 7, &op, rsp, 2, 2000);
+    if (NT_SUCCESS(status) && (op != ADM_OPEN_V8_RSP || rsp[0] != 0)) {
+        LogPrint("adm open: reply %08x status %u\r\n", op, rsp[0]);
+        status = STATUS_UNSUCCESSFUL;
     }
-}
-
-static NTSTATUS SgCmd(ULONG Opcode)
-{
-    ULONG dw[6] = { 1, 0x08001005, 8, 0, 1, SG };
-
-    return TaApm(Opcode, TRUE, dw, 6, NULL, 0);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    g_Copp = (LONG)(rsp[1] & 0xFFFF);
+    dw[0] = 0;                                  /* audio RX matrix */
+    dw[1] = 1;                                  /* sessions */
+    dw[2] = (ASM_PORT >> 8) | (1u << 16);       /* session id, one device */
+    dw[3] = (ULONG)g_Copp;
+    return TaApr(SVC_ADM, 0, 0, ADM_MATRIX_MAP_V5, dw, 4, NULL, NULL, 0, 1000);
 }
 
 NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
 {
-    static const ULONG open[] = {
-        1, 0x08001001, 48, 0,  1,  SG, 3,  0x0800100E, 4, 2,  0x0800100F, 4, 1,  0x08001010, 4, 1,
-        1, 0x08001000, 64, 0,  1,  CONT, 4,  0x08001011, 8, 1, 3,  0x08001012, 4, 1,  0x08001013, 4, 8192,  0x08001014, 4, 2,
-        1, 0x08001002, 32, 0,  1,  SG, CONT, 2,  0x07001006, PULL,  0x07001023, DMA,
-        1, 0x08001003, 56, 0,  2,  PULL, 1, 0x08001015, 8, 0, 1,  DMA, 1, 0x08001015, 8, 1, 0,  0,
-        1, 0x08001004, 24, 0,  1,  PULL, 1, DMA, 2,  0
-    };
-    ULONG mf[12], pc[12], ep[8], intf[8];
+    ULONG dw[4], port = AFE_PORT_RX1;
     PHYSICAL_ADDRESS lo, hi, bound;
+    PCSTR step = "codec";
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Device);
-    if (Rate != 48000 || (Channels != 1 && Channels != 2)) {
+    if (Rate != 48000 || (Channels != 1 && Channels != 2) || RingPa.HighPart != 0 || (RingPa.LowPart & (PAGE_SIZE - 1)) != 0) {
         return STATUS_NOT_SUPPORTED;
     }
     if (!g_CodecUp) {
@@ -327,65 +412,57 @@ NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBy
         if (g_PosVa == NULL) {
             return STATUS_INSUFFICIENT_RESOURCES;
         }
-        RtlZeroMemory(g_PosVa, PAGE_SIZE);
         g_PosPa = MmGetPhysicalAddress(g_PosVa);
     }
-    status = MemMap(RingPa, RingBytes, 0, &g_RingMap);
+    RtlZeroMemory(g_PosVa, PAGE_SIZE);
+    DspClose();
+    dw[0] = 1; dw[1] = Rate; dw[2] = 16; dw[3] = Channels | ((Channels == 2 ? 3u : 1u) << 16);   /* 16-bit linear */
+    step = "port config";
+    status = AfeParam(TRUE, 0x0001020C, 0x000102B8, dw, 4);
     if (NT_SUCCESS(status)) {
-        status = MemMap(g_PosPa, PAGE_SIZE, 2, &g_PosMap);
+        step = "port start";
+        status = TaApr(SVC_AFE, 0, 0, AFE_PORT_START, &port, 1, NULL, NULL, 0, 1000);
+        g_PortOn = NT_SUCCESS(status);
     }
     if (NT_SUCCESS(status)) {
-        status = TaApm(APM_GRAPH_OPEN, TRUE, open, ARRAYSIZE(open), NULL, 0);
-        g_GraphOpen = NT_SUCCESS(status);
+        step = "stream open";
+        status = AsmOpen(RingPa, RingBytes, Channels, Rate);
     }
-    /* PULL media format: PCM 16-bit, Channels, LSB aligned, Q15, LE, channel map 1(,2) */
-    mf[0] = PULL; mf[1] = 0x0800100C; mf[2] = 32; mf[3] = 0;
-    mf[4] = 1; mf[5] = 0x09001000; mf[6] = 20; mf[7] = Rate;
-    mf[8] = 16 | (1u << 16); mf[9] = 16 | (15u << 16); mf[10] = 1 | (Channels << 16);
-    mf[11] = (Channels == 2) ? (1 | (2u << 8)) : 1;
-    pc[0] = PULL; pc[1] = 0x0800100A; pc[2] = 28; pc[3] = 0;
-    pc[4] = (ULONG)RingPa.QuadPart; pc[5] = 1; pc[6] = RingBytes; pc[7] = g_RingMap;
-    pc[8] = (ULONG)g_PosPa.QuadPart; pc[9] = 1; pc[10] = g_PosMap; pc[11] = 0;
-    ep[0] = DMA; ep[1] = 0x08001017; ep[2] = 12; ep[3] = 0; ep[4] = Rate; ep[5] = 16 | (Channels << 16); ep[6] = 1; ep[7] = 0;
-    intf[0] = DMA; intf[1] = 0x08001063; intf[2] = 12; intf[3] = 0; intf[4] = 1; intf[5] = 2;   /* RXTX, RX_1 */
-    intf[6] = (Channels == 2) ? 3 : 1; intf[7] = 0;
-    if (NT_SUCCESS(status)) status = TaApm(APM_SET_CFG, TRUE, mf, 12, NULL, 0);
-    if (NT_SUCCESS(status)) status = TaApm(APM_SET_CFG, TRUE, pc, 12, NULL, 0);
-    if (NT_SUCCESS(status)) status = TaApm(APM_SET_CFG, TRUE, ep, 8, NULL, 0);
-    if (NT_SUCCESS(status)) status = TaApm(APM_SET_CFG, TRUE, intf, 8, NULL, 0);
-    if (NT_SUCCESS(status)) status = SgCmd(APM_GRAPH_PREPARE);
+    if (NT_SUCCESS(status)) {
+        step = "device open / routing";
+        status = AdmOpen(Channels, Rate);
+    }
     g_Stopped = FALSE;
-    LogPrint("hw prepare: ring %llx + %x, %u ch: %08x (maps %x %x)\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes,
-             Channels, status, g_RingMap, g_PosMap);
+    LogPrint("hw prepare: ring %llx + %x, %u ch: %08x at %s (copp %d)\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes,
+             Channels, status, NT_SUCCESS(status) ? "end" : step, g_Copp);
     if (!NT_SUCCESS(status)) {
-        HwStreamRelease(Device);
+        DspClose();
     }
     return status;
 }
 
 NTSTATUS HwStreamRun(WDFDEVICE Device)
 {
+    static const ULONG now[3] = { 0, 0, 0 };
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Device);
-    if (!g_GraphOpen) {
+    if (!g_AsmOpen || g_Copp < 0) {
         return STATUS_DEVICE_NOT_READY;
     }
-    if (g_Stopped) {
-        (VOID)SgCmd(APM_GRAPH_PREPARE);
-        g_Stopped = FALSE;
-    }
-    status = SgCmd(APM_GRAPH_START);
+    status = TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_RUN_V2, now, 3, NULL, NULL, 0, 1000);
     if (NT_SUCCESS(status)) {
         if (!g_PortsUp) {
             PortsAndPa();
             g_PortsUp = TRUE;
         }
+        ApplyVolume();                                  /* before the amp: it must not see an old, louder level */
         AmpOn(TRUE);
-        ApplyVolume();
         TaWr(RX_MACRO + 0x518, 0x04);
         TaWr(RX_MACRO + 0x500, 0x24);                   /* RX2 path on */
         g_Running = TRUE;
+        TaSleep(20);
+        LogPrint("position after 20 ms: frames %u index %u\r\n", g_PosVa[0], g_PosVa[1]);
     }
     LogPrint("hw run: %08x\r\n", status);
     return status;
@@ -400,27 +477,18 @@ NTSTATUS HwStreamPause(WDFDEVICE Device)
     g_Running = FALSE;
     AmpOn(FALSE);
     TaWr(RX_MACRO + 0x500, 0x04);
-    (VOID)SgCmd(APM_GRAPH_STOP);
+    (VOID)TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_PAUSE, NULL, 0, NULL, NULL, 0, 1000);
     g_Stopped = TRUE;
-    LogPrint("hw pause\r\n");
+    LogPrint("hw pause, index %u\r\n", g_PosVa != NULL ? g_PosVa[1] : 0);
     return STATUS_SUCCESS;
 }
 
 VOID HwStreamRelease(WDFDEVICE Device)
 {
-    UNREFERENCED_PARAMETER(Device);
     if (g_Running) {
         (VOID)HwStreamPause(Device);
     }
-    if (g_GraphOpen) {
-        if (!g_Stopped) {
-            (VOID)SgCmd(APM_GRAPH_STOP);
-        }
-        (VOID)SgCmd(APM_GRAPH_CLOSE);
-        g_GraphOpen = FALSE;
-    }
-    MemUnmap(&g_RingMap);
-    MemUnmap(&g_PosMap);
+    DspClose();
     LogPrint("hw release\r\n");
 }
 

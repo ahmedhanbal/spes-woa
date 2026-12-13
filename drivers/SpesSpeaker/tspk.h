@@ -2,10 +2,9 @@
  * SpesSpeaker: Windows audio endpoint (ACX 1.0 render circuit) for the Redmi Note 11 speaker.
  *
  * The ADSP is booted and kept alive by SpesAudio; this driver talks to it through SpesAudio's
- * \\.\SpesAudio interface (GPR packets, MMIO in known LPASS blocks, I2C on QUP0 SE1). The audio path
- * is the one found in docs/P9_audio.md: SH_MEM_PULL_MODE reads the ACX packets (one physically
- * contiguous ring) -> CODEC_DMA_SINK RX_CODEC_DMA_RX_1 -> RX macro RX2/INT2 -> SoundWire -> WCD937x
- * AUX -> sia8159 amp. Volume = RX2 digital gain.
+ * \\.\SpesAudio interface (APR packets, MMIO in known LPASS blocks, I2C on QUP0 SE1). The audio path
+ * is: ASM pull-mode stream reads the ACX packets (one physically contiguous ring) -> ADM -> AFE port
+ * RX_CODEC_DMA_RX_1 -> RX macro RX2/INT2 -> SoundWire -> WCD937x AUX -> aw87559 amp 0x58. Volume = RX2 digital gain.
  */
 #pragma once
 
@@ -18,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v0.10"
+#define TSPK_VERSION   "v1.0 (spes: APR, aw87559)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */

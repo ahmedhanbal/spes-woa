@@ -18,6 +18,8 @@
 #define IOCTL_TAUDIO_BUF      TAUDIO_IOCTL (5)   /* in/out: TAUDIO_BUF (+ data for write) */
 #define IOCTL_TAUDIO_PMIC     TAUDIO_IOCTL (6)   /* in/out: TAUDIO_PMIC (read only) */
 
+#define IOCTL_TAUDIO_I2C_LIST TAUDIO_IOCTL (7)   /* in/out: TAUDIO_I2C_LIST */
+
 #define TAUDIO_GPR_MAX       4096
 
 typedef struct {
@@ -45,6 +47,13 @@ typedef struct {
   unsigned char W[16];
   unsigned char R[16];
 } TAUDIO_I2C;
+
+/* Register writes to one speaker amp, in order, with the bus lock shared with SpesBattery. The amps are taken out of reset
+   first. Result as TAUDIO_I2C, Done = writes that were acknowledged. */
+typedef struct {
+  unsigned char Addr, Count, Result, Done;
+  unsigned char Pair[64][2];
+} TAUDIO_I2C_LIST;
 
 /* Op: 0 alloc (Size -> Pa, Id), 1 write (Id, Offset, data after the struct), 2 read (Id, Offset,
    Size -> data after the struct), 3 free (Id). Buffers are contiguous, below 4 GiB, write-combined. */

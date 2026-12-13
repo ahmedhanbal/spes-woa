@@ -1,14 +1,11 @@
 /*
  * Kernel client of SpesAudio's \\.\SpesAudio interface (the same IOCTLs tools/audio/taudio.c uses):
- * MMIO in SpesAudio's allowlist, I2C on QUP0 SE1 (SpesBattery quiet windows), raw GPR packets.
+ * MMIO in SpesAudio's allowlist, I2C on QUP0 SE1 (bus lock shared with SpesBattery), raw APR packets.
  * All calls at PASSIVE_LEVEL; one handle, serialized by a mutex.
  */
 #include "tspk.h"
 #include "ta.h"
 #include "../SpesAudio/taudio_ioctl.h"
-
-#define GPR_DOMAIN_ADSP 2
-#define GPR_DOMAIN_APPS 3
 
 static HANDLE  g_Ta;
 static KMUTEX  g_TaLock;
@@ -134,80 +131,79 @@ VOID TaSleep(ULONG Ms)
     KeDelayExecutionThread(KernelMode, FALSE, &t);
 }
 
-/*
- * Send one GPR packet (optionally with an in-band apm_cmd_header, like `taudio apm`) and wait for the
- * reply with the same token. Returns the reply opcode in *RspOpcode and up to MaxWords payload dwords.
- * Unrelated packets (events, late replies) are dropped.
- */
-NTSTATUS TaGpr(ULONG Dst, ULONG Src, ULONG Opcode, BOOLEAN ApmHdr, const ULONG *Dw, ULONG N,
-               ULONG *RspOpcode, ULONG *Rsp, ULONG MaxWords, ULONG TimeoutMs)
+/* Several register writes to one amp, see TAUDIO_I2C_LIST */
+NTSTATUS TaI2cList(UCHAR Addr, const UCHAR (*Pairs)[2], ULONG N, ULONG *Done)
 {
-    ULONG *pkt = (ULONG *)g_Pkt, k = 6, i, bytes, token, got, waited;
+    TAUDIO_I2C_LIST t;
     NTSTATUS status;
 
+    RtlZeroMemory(&t, sizeof(t));
+    t.Addr = Addr;
+    t.Count = (UCHAR)min(N, 64);
+    RtlCopyMemory(t.Pair, Pairs, t.Count * 2);
     Lock();
-    RtlZeroMemory(g_Pkt, sizeof(g_Pkt));
-    if (ApmHdr) {
-        pkt[k + 3] = N * 4;                        /* apm_cmd_header.payload_size */
-        k += 4;
+    status = TaIoctl(IOCTL_TAUDIO_I2C_LIST, &t, sizeof(t), &t, sizeof(t), NULL);
+    Unlock();
+    *Done = t.Done;
+    if (NT_SUCCESS(status) && t.Result != 0) {
+        status = STATUS_IO_DEVICE_ERROR;
     }
-    for (i = 0; i < N && k < TAUDIO_GPR_MAX / 4; i++) {
-        pkt[k++] = Dw[i];
+    return status;
+}
+
+/*
+ * Send one APR command (header 20 bytes, techpack/audio/include/ipc/apr.h) and wait for the reply with the same token.
+ * Returns the reply opcode in *RspOpcode and up to MaxWords payload dwords. Unrelated packets (events, late replies) are
+ * dropped. STATUS_UNSUCCESSFUL + log line when the ADSP answers with a basic result whose status is not 0.
+ */
+NTSTATUS TaApr(UCHAR Svc, USHORT SrcPort, USHORT DstPort, ULONG Opcode, const ULONG *Dw, ULONG N,
+               ULONG *RspOpcode, ULONG *Rsp, ULONG MaxWords, ULONG TimeoutMs)
+{
+    ULONG *pkt = (ULONG *)g_Pkt, i, n, bytes = 20 + 4 * N, token, got, waited;
+    NTSTATUS status;
+
+    if (bytes > sizeof(g_Pkt)) {
+        return STATUS_INVALID_PARAMETER;
     }
-    bytes = k * 4;
+    Lock();
     token = g_Token++;
-    pkt[0] = (6 << 4) | (bytes << 8);
-    pkt[1] = GPR_DOMAIN_ADSP | (GPR_DOMAIN_APPS << 8);
-    pkt[2] = Src;
-    pkt[3] = Dst;
-    pkt[4] = token;
-    pkt[5] = Opcode;
+    pkt[0] = 0x0250 | (bytes << 16);                                 /* sequential command, header 5 words */
+    pkt[1] = Svc | (5u << 8) | ((ULONG)SrcPort << 16);               /* from us (domain APPS) */
+    pkt[2] = Svc | (4u << 8) | ((ULONG)DstPort << 16);               /* to the same service on the ADSP */
+    pkt[3] = token;
+    pkt[4] = Opcode;
+    for (i = 0; i < N; i++) {
+        pkt[5 + i] = Dw[i];
+    }
     status = TaIoctl(IOCTL_TAUDIO_GPR_SEND, g_Pkt, bytes, NULL, 0, NULL);
     for (waited = 0; NT_SUCCESS(status) && waited < TimeoutMs; ) {
         status = TaIoctl(IOCTL_TAUDIO_GPR_RECV, NULL, 0, g_Pkt, sizeof(g_Pkt), &got);
         if (!NT_SUCCESS(status)) {
             break;
         }
-        if (got < 24) {
+        if (got < 20) {
             TaSleep(2);
             waited += 2;
             continue;
         }
-        if (pkt[4] != token) {
+        if (pkt[3] != token) {
             continue;
         }
+        n = (got - 20) / 4;
         if (RspOpcode != NULL) {
-            *RspOpcode = pkt[5];
+            *RspOpcode = pkt[4];
         }
-        {
-            ULONG hlen = ((pkt[0] >> 4) & 0xF) * 4, n = (got - hlen) / 4;
-            for (i = 0; Rsp != NULL && i < n && i < MaxWords; i++) {
-                Rsp[i] = *(ULONG *)(g_Pkt + hlen + 4 * i);
-            }
+        for (i = 0; Rsp != NULL && i < MaxWords; i++) {
+            Rsp[i] = i < n ? pkt[5 + i] : 0;
+        }
+        if (pkt[4] == 0x000110E8 && n >= 2 && pkt[6] != 0) {
+            LogPrint("apr svc %u %08x: status %u\r\n", Svc, Opcode, pkt[6]);
+            status = STATUS_UNSUCCESSFUL;
         }
         Unlock();
-        return STATUS_SUCCESS;
-    }
-    Unlock();
-    LogPrint("gpr %08x token %x: no reply (%08x)\r\n", Opcode, token, status);
-    return NT_SUCCESS(status) ? STATUS_IO_TIMEOUT : status;
-}
-
-/* GPR_BASIC_RSP_RESULT {opcode, status}: 0 if the command was accepted */
-NTSTATUS TaApm(ULONG Opcode, BOOLEAN ApmHdr, const ULONG *Dw, ULONG N, ULONG *Rsp, ULONG MaxWords)
-{
-    ULONG op = 0, r[4] = { 0 };
-    NTSTATUS status = TaGpr(1, 1, Opcode, ApmHdr, Dw, N, &op, Rsp != NULL ? Rsp : r, Rsp != NULL ? MaxWords : 4, 1000);
-
-    if (!NT_SUCCESS(status)) {
         return status;
     }
-    if (op == 0x02001005) {                        /* basic result */
-        ULONG *w = Rsp != NULL ? Rsp : r;
-        if (w[1] != 0) {
-            LogPrint("apm %08x: status %u\r\n", Opcode, w[1]);
-            return STATUS_UNSUCCESSFUL;
-        }
-    }
-    return STATUS_SUCCESS;
+    Unlock();
+    LogPrint("apr svc %u %08x token %x: no reply (%08x)\r\n", Svc, Opcode, token, status);
+    return NT_SUCCESS(status) ? STATUS_IO_TIMEOUT : status;
 }

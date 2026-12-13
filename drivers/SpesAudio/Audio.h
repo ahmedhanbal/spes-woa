@@ -87,4 +87,7 @@ NTSTATUS       LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT
 
 /* amp.c: read-only speaker amp detection on QUP0 SE1 I2C (shared with SpesBattery) */
 VOID           AmpProbe(VOID);
+VOID           AmpBusInit(VOID);
+VOID           AmpRelease(VOID);
+UINT32         AmpI2cList(UINT8 Addr, CONST UINT8 *Pairs, UINT32 N, UINT32 *Done);
 UINT32         AmpI2cXfer(UINT8 Addr, CONST UINT8 *W, UINT32 WLen, UINT8 *R, UINT32 RLen);

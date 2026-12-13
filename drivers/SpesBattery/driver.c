@@ -14,7 +14,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBattery v1.0 spes (max77729, read only) ====\n");
+    LogPrint("==== SpesBattery v1.1 spes (max77729, read only, shared bus lock) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesEvtDeviceAdd);
     config.EvtDriverUnload = SpesEvtDriverUnload;

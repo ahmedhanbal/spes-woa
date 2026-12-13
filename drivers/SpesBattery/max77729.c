@@ -32,6 +32,34 @@
 #define POLL_SECONDS        5
 #define LOG_EVERY           12      /* polls */
 
+/*
+ * QUP0 SE1 is shared with SpesAudio (speaker amps). Named synchronization event = lock: signaled = free. The wait is limited
+ * so that a driver that died with it cannot stop the battery readings.
+ */
+static PKEVENT g_Bus;
+static HANDLE  g_BusHandle;
+
+static VOID BusLock(VOID)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\BaseNamedObjects\\SpesI2cSe1");
+    LARGE_INTEGER t;
+
+    if (g_Bus == NULL) {
+        g_Bus = IoCreateSynchronizationEvent(&name, &g_BusHandle);
+    }
+    t.QuadPart = -10000LL * 1000;
+    if (g_Bus != NULL && KeWaitForSingleObject(g_Bus, Executive, KernelMode, FALSE, &t) == STATUS_TIMEOUT) {
+        LogPrint("i2c: bus lock not released for 1 s, going on\n");
+    }
+}
+
+static VOID BusUnlock(VOID)
+{
+    if (g_Bus != NULL) {
+        KeSetEvent(g_Bus, IO_NO_INCREMENT, FALSE);
+    }
+}
+
 static BOOLEAN PinIsI2c(PTLMM_PIN P)
 {
     return ((MmioRead32(&P->Regs, TLMM_CTL) >> 2) & 0xF) == QUP1_FUNC;
@@ -60,12 +88,14 @@ NTSTATUS BattHwInit(PDEVICE_CONTEXT Ctx)
     if (!NT_SUCCESS(s)) {
         LogPrint("GCC enable failed: %08x (continuing)\n", s);
     }
+    BusLock();
     status = GeniI2cInit(&Ctx->Bus, QUP0_SE1_BASE, clkSel);
     LogPrint("GeniI2cInit: %08x\n", status);
     if (NT_SUCCESS(status)) {
         status = I2cReadWord(&Ctx->Bus, FG77_ADDR, FG77_DESIGNCAP, &design);
     }
     if (!NT_SUCCESS(status)) {
+        BusUnlock();
         LogPrint("max77729 gauge does not answer: %08x\n", status);
         BattHwDeinit(Ctx);
         return status;
@@ -76,6 +106,7 @@ NTSTATUS BattHwInit(PDEVICE_CONTEXT Ctx)
     I2cReadByte(&Ctx->Bus, CH77_ADDR, CH77_DETAILS_00, &d0);
     I2cReadByte(&Ctx->Bus, CH77_ADDR, CH77_DETAILS_01, &d1);
     I2cReadByte(&Ctx->Bus, CH77_ADDR, CH77_CNFG_00, &cnfg);
+    BusUnlock();
     LogPrint("max77729: status=%04x design=%04x (%u mAh) full=%04x (%u mAh) int_ok=%02x dtls=%02x %02x cnfg00=%02x\n", st,
              design, design * 5u / 2, full, full * 5u / 2, ok, d0, d1, cnfg);
     Ctx->HwReady = TRUE;
@@ -85,6 +116,11 @@ NTSTATUS BattHwInit(PDEVICE_CONTEXT Ctx)
 VOID BattHwDeinit(PDEVICE_CONTEXT Ctx)
 {
     Ctx->HwReady = FALSE;
+    if (g_BusHandle != NULL) {
+        ZwClose(g_BusHandle);
+        g_BusHandle = NULL;
+        g_Bus = NULL;
+    }
     GeniI2cDeinit(&Ctx->Bus);
     TlmmPinUnmap(&Ctx->PinSda);
     TlmmPinUnmap(&Ctx->PinScl);
@@ -103,6 +139,7 @@ VOID BattPoll(PDEVICE_CONTEXT Ctx)
         return;
     }
     RtlZeroMemory(&s, sizeof(s));
+    BusLock();
 #define RD(f, a, r, v) do { if (!NT_SUCCESS(f(&Ctx->Bus, a, r, v))) allOk = FALSE; } while (0)
     RD(I2cReadWord, FG77_ADDR, FG77_SOCREP, &soc);
     RD(I2cReadWord, FG77_ADDR, FG77_VCELL, &volt);
@@ -115,6 +152,7 @@ VOID BattPoll(PDEVICE_CONTEXT Ctx)
     RD(I2cReadByte, CH77_ADDR, CH77_DETAILS_01, &d1);
     RD(I2cReadByte, CH77_ADDR, CH77_CNFG_00, &cnfg);
 #undef RD
+    BusUnlock();
 
     s.Present = TRUE;                           /* built in */
     s.SocTenths = min((ULONG)soc * 10 / 256, 1000);

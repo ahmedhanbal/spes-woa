@@ -160,6 +160,58 @@ STATIC BOOLEAN BusOpen(BOOLEAN Log)
   return ((fw >> 8) & 0xFF) == 3 && (mclk & 1) != 0;
 }
 
+/* Lock shared with SpesBattery (max77729.c): named synchronization event, signaled = free */
+STATIC PKEVENT mBus;
+STATIC HANDLE  mBusHandle;
+
+/* From the driver's own system thread: the handle keeps the name alive and must belong to the System process */
+VOID AmpBusInit(VOID)
+{
+  UNICODE_STRING name = RTL_CONSTANT_STRING (L"\\BaseNamedObjects\\SpesI2cSe1");
+
+  if (mBus == NULL) {
+    mBus = IoCreateSynchronizationEvent (&name, &mBusHandle);
+  }
+}
+
+STATIC BOOLEAN BusLock(VOID)
+{
+  LARGE_INTEGER t;
+
+  t.QuadPart = -10000LL * 1000;
+  return mBus != NULL && KeWaitForSingleObject (mBus, Executive, KernelMode, FALSE, &t) == STATUS_SUCCESS;
+}
+
+STATIC VOID BusUnlock(VOID)
+{
+  KeSetEvent (mBus, IO_NO_INCREMENT, FALSE);
+}
+
+/* Write N register / value pairs to an amp with the bus locked. 0 ok, 1 NACK, 2 error, 3 timeout, 4 no bus. */
+UINT32 AmpI2cList(UINT8 Addr, CONST UINT8 *Pairs, UINT32 N, UINT32 *Done)
+{
+  UINT32 i, r = 0;
+  KIRQL irql;
+
+  *Done = 0;
+  if (!BusOpen (FALSE) || !BusLock ()) {
+    return 4;
+  }
+  for (i = 0; i < N && r == 0; i++) {
+    KeRaiseIrql (DISPATCH_LEVEL, &irql);
+    r = Xfer (Addr, Pairs + 2 * i, 2, NULL, 0);
+    KeLowerIrql (irql);
+    if (r == 0) {
+      (*Done)++;
+    }
+  }
+  BusUnlock ();
+  return r;
+}
+
+/* Amps out of reset (see AmpReset), once */
+VOID AmpRelease(VOID);
+
 /* Lab: one transaction in a quiet window. 0 ok, 1 NACK, 2 error, 3 timeout, 4 no bus/window. */
 UINT32 AmpI2cXfer(UINT8 Addr, CONST UINT8 *W, UINT32 WLen, UINT8 *R, UINT32 RLen)
 {
@@ -204,6 +256,12 @@ STATIC VOID AmpReset(UINT32 Pin, UINT32 Tile)
   UnmapPhys ((VOID *)r, SIZE_4KB);
 }
 
+VOID AmpRelease(VOID)
+{
+  AmpReset (106, 0x00500000u);                  /* SOUTH, amp 0x58 */
+  AmpReset (35, 0x00900000u);                   /* EAST, amp 0x5B */
+}
+
 VOID AmpProbe(VOID)
 {
   STATIC CONST struct { UINT8 Addr; CONST CHAR8 *Name; UINT8 Reg; UINT8 Len; } probe[] = {
@@ -226,8 +284,7 @@ VOID AmpProbe(VOID)
     return;
   }
   /* the amps answer only out of reset; the stock driver also leaves both lines high */
-  AmpReset (106, 0x00500000u);                  /* SOUTH, amp 0x58 */
-  AmpReset (35, 0x00900000u);                   /* EAST, amp 0x5B */
+  AmpRelease ();
   KeStallExecutionProcessor (5000);
   /* all transfers back to back inside the quiet window (< 2 ms) */
   KeRaiseIrql (DISPATCH_LEVEL, &irql);

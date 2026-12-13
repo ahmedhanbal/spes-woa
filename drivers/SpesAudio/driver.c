@@ -10,7 +10,7 @@
 #include <wdf.h>
 #include "Audio.h"
 
-#define SPES_AUDIO_VERSION "v0.8 (spes: APR)"
+#define SPES_AUDIO_VERSION "v0.9 (spes: APR)"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;
@@ -52,6 +52,7 @@ static VOID AudioThread(PVOID Context)
     KeSetSystemAffinityThreadEx((KAFFINITY)2);
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
+    AmpBusInit();
     if (ArmConsume(L"\\??\\C:\\spes\\amp.probe")) {
         AmpProbe();
         LogSetLazy(FALSE);

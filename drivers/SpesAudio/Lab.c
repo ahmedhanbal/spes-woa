@@ -270,7 +270,7 @@ NTSTATUS LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT32 *In
     break;
   }
   case IOCTL_TAUDIO_GPR_SEND:
-    if (InLen < 24 || InLen > TAUDIO_GPR_MAX) {
+    if (InLen < 20 || InLen > TAUDIO_GPR_MAX) {     /* an APR header alone is 20 bytes */
       return STATUS_INVALID_PARAMETER;
     }
     KeAcquireSpinLock (&mLock, &irql);
@@ -310,6 +310,23 @@ NTSTATUS LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT32 *In
       return STATUS_INVALID_PARAMETER;
     }
     t->Result = (UINT8)AmpI2cXfer (t->Addr, t->W, t->WLen, t->R, t->RLen);
+    *Info = sizeof (*t);
+    break;
+  }
+  case IOCTL_TAUDIO_I2C_LIST: {
+    TAUDIO_I2C_LIST *t = Buf;
+    UINT32 done = 0;
+    STATIC BOOLEAN released;
+    if (InLen < sizeof (*t) || OutLen < sizeof (*t) || t->Count > 64 || (t->Addr != 0x58 && t->Addr != 0x5B)) {
+      return STATUS_INVALID_PARAMETER;
+    }
+    if (!released) {
+      AmpRelease ();
+      KeStallExecutionProcessor (5000);
+      released = TRUE;
+    }
+    t->Result = (UINT8)AmpI2cList (t->Addr, (CONST UINT8 *)t->Pair, t->Count, &done);
+    t->Done = (UINT8)done;
     *Info = sizeof (*t);
     break;
   }
