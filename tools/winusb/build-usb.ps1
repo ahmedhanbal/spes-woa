@@ -11,6 +11,14 @@ param([Parameter(Mandatory)][string]$Serial, [Parameter(Mandatory)][int]$SizeGB,
 $ErrorActionPreference = 'Stop'
 Start-Transcript -Path $Log -Force | Out-Null
 function Run($exe) { & $exe @args; if ($LASTEXITCODE) { throw "$exe failed with exit code $LASTEXITCODE" } }
+# Sysprep stops in specialize ("could not configure Windows to run on this computer's hardware", BCD c0000452)
+# unless the boot partition has the EFI system partition type.
+$esp = '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}'; $basic = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
+function SetType($n, $type) {
+    Set-Partition -DiskNumber $disk.Number -PartitionNumber $n -GptType $type
+    $now = (Get-Partition -DiskNumber $disk.Number -PartitionNumber $n).GptType
+    if ($now -ne $type) { throw "partition $n has type $now, wanted $type" }
+}
 try {
     $disk = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.SerialNumber.Trim() -eq $Serial -and [math]::Floor($_.Size / 1GB) -eq $SizeGB })
     if ($disk.Count -ne 1) { throw "expected exactly one matching USB disk, found $($disk.Count)" }
@@ -41,6 +49,13 @@ try {
     $win = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
     Format-Volume -Partition $win -FileSystem NTFS -NewFileSystemLabel 'SPESWIN' -Confirm:$false | Out-Null
     $s = "$($sys.DriveLetter):"; $w = "$($win.DriveLetter):"
+    SetType $sys.PartitionNumber $esp; SetType $sys.PartitionNumber $basic      # fail now, not after the long copy
+    $sys = Get-Partition -DiskNumber $disk.Number -PartitionNumber $sys.PartitionNumber
+    if (-not $sys.DriveLetter -or $sys.DriveLetter -eq "`0") {
+        $sys | Add-PartitionAccessPath -AssignDriveLetter
+        $sys = Get-Partition -DiskNumber $disk.Number -PartitionNumber $sys.PartitionNumber
+    }
+    $s = "$($sys.DriveLetter):"
     "STEP 2/6 apply $($img.ImageName) (compressed) to $w"
     Run dism.exe /English /Apply-Image "/ImageFile:$wim" "/Index:$Index" "/ApplyDir:$w\" /Compact /CheckIntegrity
     }
@@ -91,6 +106,8 @@ try {
     'STEP 6/6 flush'
     Write-VolumeCache -DriveLetter $sys.DriveLetter; Write-VolumeCache -DriveLetter $win.DriveLetter
     Get-Volume -DriveLetter $sys.DriveLetter, $win.DriveLetter | Format-Table DriveLetter, FileSystemLabel, FileSystem, SizeRemaining, Size
+    SetType $sys.PartitionNumber $esp
+    Get-Partition -DiskNumber $disk.Number | Format-Table PartitionNumber, DriveLetter, Type, GptType, Size
     'RESULT: OK'
 } catch {
     "RESULT: FAILED: $_"
