@@ -418,22 +418,35 @@ STATIC BOOLEAN DrawUsb(BOOLEAN Force)
 {
   STATIC UINT8  lastCc;
   STATIC UINTN  lastDisks;
+  STATIC UINT32 lastP1, lastP2;
   BOOLEAN ready;
+  UINT32  p1, p2;
+  UINT8   boost, sw;
+  UINT32  sdMb;
+  UINTN   all;
   UINT8  cc = TypecPoll ();
   UINTN  disks = DiagUsbDisks ();
-  CHAR8  buf[64];
+  CHAR8  buf[96];
 
   ready = !(cc == TYPEC_SINK || (cc == TYPEC_SOURCE && disks == 0));
-  DiagUsbPorts ();
-  if (!Force && cc == lastCc && disks == lastDisks) {
+  p1 = DiagUsbPorts (&p2);
+  if (!Force && cc == lastCc && disks == lastDisks && p1 == lastP1 && p2 == lastP2) {
     return ready;
   }
   LOG ("usb: cc=%u disks=%u\n", cc, (UINT32)disks);
   lastCc = cc;
   lastDisks = disks;
-  AsciiSPrint (buf, sizeof (buf), "USB: %a - DISKS: %u", TypecName (cc), (UINT32)disks);
+  lastP1 = p1;
+  lastP2 = p2;
+  all = DiagDisks (&sdMb);
+  LOG ("disks: %u in total, sd %u MB\n", (UINT32)all, sdMb);
+  AsciiSPrint (buf, sizeof (buf), "USB: %a - DISKS: %u - SD: %u MB (%u)", TypecName (cc), (UINT32)disks, sdMb, (UINT32)all);
   Fill (0, 140, mGop->Mode->Info->HorizontalResolution, 24, 0);
   DrawStr (MARGIN_X, 140, buf, 3, 180, 180, 180);
+  TypecRegs (&boost, &sw);
+  AsciiSPrint (buf, sizeof (buf), "BOOST=%02X SW=%02X PORT=%08X %08X", boost, sw, p1, p2);
+  Fill (0, 172, mGop->Mode->Info->HorizontalResolution, 24, 0);
+  DrawStr (MARGIN_X, 172, buf, 3, 180, 180, 180);
   return ready;
 }
 

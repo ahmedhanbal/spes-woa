@@ -27,7 +27,9 @@ for _ in $(seq 1 240); do
     sleep 1
 done
 android_up || { echo "Android did not come back" >&2; exit 1; }
-adb exec-out "su -c 'cat /sys/fs/pstore/console-ramoops*'" > "$OUT.raw"
+# the same copies are in two zones, each with its own (unprotected) header: take the first one that survived
+adb exec-out "su -c 'cd /sys/fs/pstore; cat console-ramoops-0 2>/dev/null || cat pmsg-ramoops-0 2>/dev/null'" > "$OUT.raw"
+[ -s "$OUT.raw" ] || { echo "no log survived (both ramoops headers lost, or the test never ran)" >&2; exit 1; }
 # PY=<python> picks the interpreter (e.g. a venv); otherwise the first one that runs (skips the Microsoft Store stub)
 [ -n "$PY" ] || for PY in python3 python py; do "$PY" -c 1 2>/dev/null && break; done
 DEC=$(dirname "$0")/ramlog.py

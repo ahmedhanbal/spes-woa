@@ -123,6 +123,14 @@ STATIC UINTN mSeBase = SPES_SE1_BASE;
 #define MAX_CHG_CNFG02           0xB9   /* OTG_ILIM = bits 7:6, 3 = 1.5 A */
 #define MAX_USBC_ADDR            0x25   /* Type-C MCU (its own firmware runs the CC state machine) */
 #define MAX_USBC_CC_STATUS0      0x0A   /* CCPinStat 7:6, CCIStat 5:4, CCVcnStat 3, CCStat 2:0 */
+#define MAX_USBC_UIC_INT         0x02   /* read to clear; bit 7 = opcode answered */
+#define MAX_USBC_OPCODE_W        0x21   /* opcode, data...; then 0 to 0x41 starts it */
+#define MAX_USBC_OPCODE_END      0x41
+#define MAX_USBC_OPCODE_R        0x51   /* echoed opcode, data... */
+#define MAX_OP_CTRL1_R           0x05   /* D+/D- switch: NoBCComp 7, RCPS 6, D+ 5:3, D- 2:0 */
+#define MAX_OP_CTRL1_W           0x06
+#define MAX_COM_USB              0x09   /* D+ and D- to the SoC, what Linux sends for an OTG device */
+#define MAX_CHG_CNFG06           0xBD   /* CHGPROT = bits 3:2, 3 = CNFG registers writable */
 #define MAX_CC_NONE              0
 #define MAX_CC_SINK              1
 #define MAX_CC_SOURCE            2
@@ -365,6 +373,11 @@ UINT8 TypecPoll(VOID)
 {
   return 0xFF;
 }
+
+VOID TypecRegs(UINT8 *Boost, UINT8 *Switch)
+{
+  *Boost = *Switch = 0;
+}
 #endif
 
 CONST CHAR8 *TypecName(UINT8 Cc)
@@ -393,6 +406,12 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
     return s;
   }
   MicroSecondDelay (2000);
+  /* ABL leaves the charger config locked (BD = 61), then the OTG limit below is ignored */
+  s = RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG06, &v);
+  if (!EFI_ERROR (s) && (v & 0x0C) != 0x0C) {
+    RegWrite (MAX_CHG_ADDR, MAX_CHG_CNFG06, (UINT8)(v | 0x0C));
+    MicroSecondDelay (20 * 1000);
+  }
   s = RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG02, &v);
   if (!EFI_ERROR (s)) {
     s = RegWrite (MAX_CHG_ADDR, MAX_CHG_CNFG02, (UINT8)(v | (3u << 6)));
@@ -411,6 +430,65 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
  * the touch code, so never from a timer). Returns the CC state, 0xFF = MCU did not answer.
  */
 STATIC UINT8 mCcLast = 0xFF;
+STATIC UINT8 mBoostReg, mSwitchReg;                     /* read back, shown on the touch page */
+
+/* Run one opcode on the Type-C MCU (max77729_i2c_opcode_write/read in the Linux driver); one data byte each way. */
+STATIC EFI_STATUS MaxOpcode(UINT8 Op, CONST UINT8 *In, UINT8 *Out)
+{
+  UINT8      w[3] = { MAX_USBC_OPCODE_W, Op, In != NULL ? *In : 0 }, r[2] = { 0, 0 }, irq = 0, reg = MAX_USBC_OPCODE_R;
+  UINTN      i;
+  EFI_STATUS s;
+
+  RegRead (MAX_USBC_ADDR, MAX_USBC_UIC_INT, &irq);      /* drop stale answers */
+  s = I2cWrite (MAX_USBC_ADDR, w, In != NULL ? 3 : 2, TRUE);
+  if (!EFI_ERROR (s)) {
+    s = RegWrite (MAX_USBC_ADDR, MAX_USBC_OPCODE_END, 0);
+  }
+  if (EFI_ERROR (s)) {
+    return s;
+  }
+  for (i = 0; i < 100; i++) {
+    MicroSecondDelay (5 * 1000);
+    if (!EFI_ERROR (RegRead (MAX_USBC_ADDR, MAX_USBC_UIC_INT, &irq)) && (irq & 0x80) != 0) {
+      break;
+    }
+  }
+  if (i == 100) {
+    return EFI_TIMEOUT;
+  }
+  s = I2cWrite (MAX_USBC_ADDR, &reg, 1, FALSE);
+  s = EFI_ERROR (s) ? s : I2cRead (MAX_USBC_ADDR, r, sizeof (r));
+  if (!EFI_ERROR (s) && r[0] != Op) {
+    s = EFI_PROTOCOL_ERROR;
+  }
+  if (Out != NULL) {
+    *Out = r[1];
+  }
+  return s;
+}
+
+/* Close the MAX77729 D+/D- switch towards the SoC; without it an OTG device has power but no data lines. */
+STATIC EFI_STATUS MaxUsbSwitch(VOID)
+{
+  UINT8      v = MAX_COM_USB, before = 0, after = 0;
+  UINTN      old = GeniSelect (SPES_SE1_BASE);
+  EFI_STATUS r = MaxOpcode (MAX_OP_CTRL1_R, NULL, &before);
+  EFI_STATUS s = MaxOpcode (MAX_OP_CTRL1_W, &v, NULL);
+  EFI_STATUS t = MaxOpcode (MAX_OP_CTRL1_R, NULL, &after);
+
+  GeniSelect (old);
+  mSwitchReg = after;
+  LOG ("usb switch: %02x (%r) -> write %r -> %02x (%r)\n", before, r, s, after, t);
+  return s;
+}
+
+VOID TypecRegs(UINT8 *Boost, UINT8 *Switch)
+{
+  *Boost = mBoostReg;
+  *Switch = mSwitchReg;
+}
+
+STATIC VOID MaxDump(CONST CHAR8 *When);
 
 UINT8 TypecPoll(VOID)
 {
@@ -428,10 +506,14 @@ UINT8 TypecPoll(VOID)
       s = MaxOtgSet (TRUE);
       MicroSecondDelay (20 * 1000);
       RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &cn);
+      mBoostReg = cn;
       LOG ("typec: %u -> source, boost on: %r cnfg00=%02x\n", mCcLast, s, cn);
+      MaxUsbSwitch ();
+      MaxDump ("source");
     } else {
       if (mCcLast == MAX_CC_SOURCE) {
         s = MaxOtgSet (FALSE);
+        mBoostReg = MAX_MODE_BUCK_CHG;
       }
       LOG ("typec: %u -> %u (%r)\n", mCcLast, cc, s);
     }
@@ -753,6 +835,10 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
   DiagGpio ("rtb");
   MaxDump ("rtb");
   DiagUsb ();
+  LOG ("selftest: checkpoint before the usb switch\n");
+  RamLogReplicate (mLog, mLogLen);
+  MaxUsbSwitch ();                                      /* harmless with a PC attached: already on USB */
+  RamLogReplicate (mLog, mLogLen);
   TouchDiag ();
   LOG ("selftest: done, warm reset\n");
   RamLogReplicate (mLog, mLogLen);

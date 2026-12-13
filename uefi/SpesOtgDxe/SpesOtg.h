@@ -26,6 +26,7 @@ VOID       LogAdd (CONST CHAR8 *Fmt, ...);
 #define TYPEC_SOURCE  2
 UINT8      TypecPoll (VOID);
 CONST CHAR8 *TypecName (UINT8 Cc);
+VOID       TypecRegs (UINT8 *Boost, UINT8 *Switch);   /* CNFG_00 (0A = boost on), D+/D- switch (09 = SoC) */
 
 /* Diag.c */
 VOID       RamLogAppend (CONST CHAR8 *Str, UINTN Len);
@@ -34,7 +35,8 @@ VOID       DiagWatchdogStart (UINTN Seconds);
 VOID       DiagGpio (CONST CHAR8 *When);
 VOID       DiagUsb (VOID);
 UINTN      DiagUsbDisks (VOID);
-VOID       DiagUsbPorts (VOID);
+UINTN      DiagDisks (UINT32 *SdMb);
+UINT32     DiagUsbPorts (UINT32 *Port2);
 VOID       TouchDiag (VOID);                /* WinRe.c */
 
 EFI_STATUS GeniOpen (CONST SPES_SE *Se);

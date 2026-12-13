@@ -26,6 +26,7 @@
 #include "SpesOtg.h"
 
 #define RAMOOPS_CONSOLE       0x5D100000UL
+#define RAMOOPS_PMSG          0x5D200000UL       /* second place for the final copies: own header */
 #define RAMOOPS_CONSOLE_SIZE  0x00100000UL
 #define PERSISTENT_RAM_SIG    0x43474244U          /* "DBGC" */
 
@@ -38,6 +39,9 @@ typedef struct {
 
 STATIC BOOLEAN  mRamReady;
 
+#define LOG_COPIES       16
+#define LOG_COPY_STRIDE  0x8000
+
 VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
 {
   PERSISTENT_RAM_BUFFER  *b = (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE;
@@ -47,6 +51,9 @@ VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
     b->Start = 0;
     b->Size  = 0;
     mRamReady = TRUE;
+  }
+  if (b->Size == LOG_COPIES * LOG_COPY_STRIDE) {
+    return;                                        /* final copies are in place */
   }
   if (b->Size + Len > RAMOOPS_CONSOLE_SIZE - sizeof (*b)) {
     return;                                        /* full: keep the start of the log */
@@ -62,13 +69,9 @@ VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
  * DRAM is not refreshed during the reset and some bits decay. Before a planned reset, fill the zone with
  * copies; tools/android/ramlog.py takes a bitwise majority vote.
  */
-#define LOG_COPIES       16
-#define LOG_COPY_STRIDE  0x8000
-
-VOID RamLogReplicate(CONST CHAR8 *Log, UINTN Len)
+STATIC VOID ReplicateTo(PERSISTENT_RAM_BUFFER *b, CONST CHAR8 *Log, UINTN Len)
 {
-  PERSISTENT_RAM_BUFFER  *b = (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE;
-  UINTN                  i;
+  UINTN  i;
 
   ZeroMem (b->Data, LOG_COPIES * LOG_COPY_STRIDE);
   for (i = 0; i < LOG_COPIES; i++) {
@@ -78,6 +81,12 @@ VOID RamLogReplicate(CONST CHAR8 *Log, UINTN Len)
   b->Size  = LOG_COPIES * LOG_COPY_STRIDE;
   b->Start = b->Size;
   WriteBackDataCacheRange (b, sizeof (*b) + LOG_COPIES * LOG_COPY_STRIDE);
+}
+
+VOID RamLogReplicate(CONST CHAR8 *Log, UINTN Len)
+{
+  ReplicateTo ((PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE, Log, Len);
+  ReplicateTo ((PERSISTENT_RAM_BUFFER *)RAMOOPS_PMSG, Log, Len);
 }
 
 /* ---- self-test watchdog -------------------------------------------------------- */
@@ -155,13 +164,14 @@ STATIC BOOLEAN UsbCoreOn(VOID)
 }
 
 /* log the XHCI root ports whenever they change (PORTSC: 1 = connected, 2 = enabled, speed in bits 13:10) */
-VOID DiagUsbPorts(VOID)
+UINT32 DiagUsbPorts(UINT32 *Port2)
 {
   STATIC UINT32  last[2];
   UINT32         p0, p1;
 
+  *Port2 = 0;
   if (!UsbCoreOn ()) {
-    return;
+    return 0;
   }
   p0 = MmioRead32 (DWC3 + 0x420);
   p1 = MmioRead32 (DWC3 + 0x430);
@@ -171,6 +181,8 @@ VOID DiagUsbPorts(VOID)
     last[0] = p0;
     last[1] = p1;
   }
+  *Port2 = p1;
+  return p0;
 }
 
 STATIC VOID DumpHandles(CONST CHAR8 *Name, EFI_GUID *Guid)
@@ -241,6 +253,33 @@ UINTN DiagUsbDisks(VOID)
         disks++;
         break;
       }
+    }
+  }
+  FreePool (h);
+  return disks;
+}
+
+/*
+ * Whole disks in total (spes UFS alone = 6 LUNs) and the size in MB of the first one that is neither USB nor
+ * one of those LUNs, judged by 512-byte blocks: UFS LUNs use 4096, an SD card 512. 0 = no SD card.
+ */
+UINTN DiagDisks(UINT32 *SdMb)
+{
+  EFI_HANDLE             *h = NULL;
+  EFI_BLOCK_IO_PROTOCOL  *bio;
+  UINTN                  n = 0, i, disks = 0;
+
+  *SdMb = 0;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &n, &h))) {
+    return 0;
+  }
+  for (i = 0; i < n; i++) {
+    if (EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiBlockIoProtocolGuid, (VOID **)&bio)) || bio->Media->LogicalPartition) {
+      continue;
+    }
+    disks++;
+    if (bio->Media->BlockSize == 512 && bio->Media->MediaPresent && *SdMb == 0 && DiagUsbDisks () == 0) {
+      *SdMb = (UINT32)RShiftU64 (MultU64x32 (bio->Media->LastBlock + 1, 512), 20);
     }
   }
   FreePool (h);
