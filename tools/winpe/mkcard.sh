@@ -1,0 +1,40 @@
+#!/bin/bash
+# Build an SD card image with a test Windows PE for spes. Runs on Linux/WSL, writes files only, never a device.
+#   tools/winpe/mkcard.sh <mounted Windows 11 ARM64 22621/22631 ISO> <out.img> [card size in bytes]
+# Needs: wimtools mtools dosfstools gdisk python3-hivex
+# 24H2 (26100) and later need ARMv8.1 and do not boot on this SoC.
+set -e
+HERE=$(cd "$(dirname "$0")" && pwd)
+ISO=${1:?mounted ISO}; OUT=${2:?output image}; SIZE=${3:-15634268160}
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+
+# image 1 = plain Windows PE (image 2 = Setup, which could repartition the phone)
+wimlib-imagex info "$ISO/sources/boot.wim" 1 | grep -E "^(Name|Architecture|Build)"
+wimlib-imagex info "$ISO/sources/boot.wim" 1 | grep -Eq "^Build: +226[23]1" || { echo "need build 22621 or 22631" >&2; exit 1; }
+wimlib-imagex export "$ISO/sources/boot.wim" 1 "$T/boot.wim" --boot >/dev/null
+wimlib-imagex extract "$T/boot.wim" 1 /Windows/System32/config/SYSTEM --dest-dir="$T" --no-acls >/dev/null
+python3 "$HERE/hive.py" system "$T/SYSTEM"
+wimlib-imagex update "$T/boot.wim" 1 >/dev/null <<W
+add '$T/SYSTEM' /Windows/System32/config/SYSTEM
+add '$HERE/winpeshl.ini' /Windows/System32/winpeshl.ini
+add '$HERE/spes.cmd' /Windows/System32/spes.cmd
+W
+cp "$ISO/efi/microsoft/boot/bcd" "$T/BCD"; chmod u+w "$T/BCD"
+python3 "$HERE/hive.py" bcd "$T/BCD"
+
+# GPT, one FAT32 partition over the whole card, 1 MiB aligned
+rm -f "$OUT"; truncate -s "$SIZE" "$OUT"
+sgdisk -n 1:2048:0 -t 1:ef00 -c 1:WINPE "$OUT" >/dev/null
+LAST=$(sgdisk -i 1 "$OUT" | awk '/Last sector/{print $3}')
+mkfs.fat -F 32 -s 32 -n WINPE --offset 2048 "$OUT" $(( (LAST - 2048 + 1) / 2 )) >/dev/null
+export MTOOLS_SKIP_CHECK=1
+I="$OUT@@1M"
+mmd -i "$I" ::/EFI ::/EFI/BOOT ::/EFI/Microsoft ::/EFI/Microsoft/Boot ::/boot ::/sources
+mcopy -i "$I" "$ISO/efi/boot/bootaa64.efi" ::/EFI/BOOT/BOOTAA64.EFI
+mcopy -i "$I" "$T/BCD" ::/EFI/Microsoft/Boot/BCD
+mcopy -i "$I" -s "$ISO/efi/microsoft/boot/fonts" "$ISO/efi/microsoft/boot/resources" ::/EFI/Microsoft/Boot/
+mcopy -i "$I" "$ISO/boot/boot.sdi" ::/boot/boot.sdi
+mcopy -i "$I" "$T/boot.wim" ::/sources/boot.wim
+mdir -i "$I" -/ -b ::/ | grep -iE "efi$|BCD$|sdi$|wim$"
+sgdisk -v "$OUT" | tail -2
+ls -lsh "$OUT"
