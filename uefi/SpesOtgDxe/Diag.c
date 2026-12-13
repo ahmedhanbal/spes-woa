@@ -19,6 +19,7 @@
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiLib.h>
 #include <Library/PeCoffGetEntryPointLib.h>
+#include <Library/PrintLib.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/Cpu.h>
 #include <Protocol/LoadedImage.h>
@@ -358,73 +359,113 @@ UINTN DiagDisks(UINT32 *SdMb)
 /* ---- crash catcher -------------------------------------------------------------- */
 
 /*
- * A crash in some driver normally leaves one small line on the screen. Keep the registers, then resume in
- * CrashReport(), which runs as ordinary code: it names the driver, saves the log to the SD card and stops.
+ * A crash in some driver normally leaves one small line on the screen. The handler names the driver from a
+ * table made in advance (no boot services while the system is in an unknown state), puts it on the screen and
+ * in the log, then resumes in CrashSave(), which runs as ordinary code and writes the log to the SD card.
  */
-STATIC EFI_SYSTEM_CONTEXT_AARCH64  mCrash;
-STATIC BOOLEAN                     mCrashed;
+typedef struct {
+  UINT64  Base, Size;
+  CHAR8   Name[36];
+} MODULE;
 
-STATIC VOID LogAddress(CONST CHAR8 *Name, UINT64 Addr)
+STATIC MODULE  mModules[220];
+STATIC UINTN   mModuleCount, mCrashes;
+
+STATIC VOID ModuleName(EFI_LOADED_IMAGE_PROTOCOL *Li, CHAR8 *Out, UINTN Size)
 {
-  EFI_HANDLE                 *h = NULL;
-  EFI_LOADED_IMAGE_PROTOCOL  *li;
-  UINTN                      n = 0, i;
-  CHAR8                      *pdb;
+  CHAR8   *pdb = PeCoffLoaderGetPdbPointer (Li->ImageBase), *p;
+  CHAR16  *t;
 
-  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiLoadedImageProtocolGuid, NULL, &n, &h))) {
-    for (i = 0; i < n; i++) {
-      if (!EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiLoadedImageProtocolGuid, (VOID **)&li)) &&
-          Addr >= (UINTN)li->ImageBase && Addr < (UINTN)li->ImageBase + li->ImageSize) {
-        pdb = PeCoffLoaderGetPdbPointer (li->ImageBase);
-        LOG ("crash: %a=%lx = base %lx + %lx %a\n", Name, Addr, (UINT64)(UINTN)li->ImageBase,
-             Addr - (UINTN)li->ImageBase, pdb != NULL ? pdb : "(no name)");
-        FreePool (h);
-        return;
+  if (pdb != NULL) {
+    for (p = pdb; *p != 0; p++) {
+      if (*p == '/' || *p == '\\') {
+        pdb = p + 1;
       }
     }
-    FreePool (h);
+    AsciiStrnCpyS (Out, Size, pdb, Size - 1);
+    return;
   }
-  LOG ("crash: %a=%lx (no module)\n", Name, Addr);
+  t = Li->FilePath != NULL ? ConvertDevicePathToText (Li->FilePath, TRUE, TRUE) : NULL;
+  AsciiSPrint (Out, Size, "%s", t != NULL ? t : L"?");
+  if (t != NULL) {
+    FreePool (t);
+  }
 }
 
-STATIC VOID CrashReport(VOID)
+STATIC CONST CHAR8 *FindModule(UINT64 Addr, UINT64 *Offset)
 {
-  UINT64  *x = &mCrash.X0, fp = mCrash.FP;
-  UINTN   i;
+  UINTN  i;
 
-  gBS->RestoreTPL (TPL_APPLICATION);
-  LOG ("crash: esr=%lx far=%lx spsr=%lx sp=%lx\n", mCrash.ESR, mCrash.FAR, mCrash.SPSR, mCrash.SP);
-  LogAddress ("pc", mCrash.ELR);
-  LogAddress ("lr", mCrash.LR);
-  for (i = 0; i + 3 < 29; i += 4) {
-    LOG ("crash: x%u=%lx %lx %lx %lx\n", (UINT32)i, x[i], x[i + 1], x[i + 2], x[i + 3]);
+  for (i = 0; i < mModuleCount; i++) {
+    if (Addr >= mModules[i].Base && Addr < mModules[i].Base + mModules[i].Size) {
+      *Offset = Addr - mModules[i].Base;
+      return mModules[i].Name;
+    }
   }
-  for (i = 0; i < 12 && fp > 0x40000000ULL && fp < 0x140000000ULL && (fp & 7) == 0; i++) {
-    LogAddress ("caller", ((UINT64 *)(UINTN)fp)[1]);
-    fp = ((UINT64 *)(UINTN)fp)[0];
-  }
+  *Offset = Addr;
+  return "NO MODULE";
+}
+
+STATIC VOID CrashSave(VOID)
+{
+  EFI_TPL  tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+
+  /* file access needs TPL_CALLBACK; not lower, or the timer that crashed would run again */
+  gBS->RestoreTPL (MIN (tpl, TPL_CALLBACK));
   LogToCard ();
-  ShowCrash ();
+  ShowCrash (4, "LOG SAVED ON SD CARD", "HOLD POWER AND VOL UP FOR RECOVERY");
   CpuDeadLoop ();
 }
 
 STATIC VOID EFIAPI CrashHandler(IN CONST EFI_EXCEPTION_TYPE Type, IN CONST EFI_SYSTEM_CONTEXT Ctx)
 {
-  if (mCrashed) {
-    gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);        /* crashed again while reporting */
+  EFI_SYSTEM_CONTEXT_AARCH64  *c = Ctx.SystemContextAArch64;
+  UINT64                      *x = &c->X0, fp = c->FP, off, lrOff;
+  CONST CHAR8                 *pc = FindModule (c->ELR, &off), *lr = FindModule (c->LR, &lrOff);
+  CHAR8                       a[64], b[64];
+  UINTN                       i;
+
+  mCrashes++;
+  LOG ("crash %u: pc=%lx %a+%lx lr=%lx %a+%lx esr=%lx far=%lx spsr=%lx sp=%lx\n", (UINT32)mCrashes,
+       c->ELR, pc, off, c->LR, lr, lrOff, c->ESR, c->FAR, c->SPSR, c->SP);
+  AsciiSPrint (a, sizeof (a), "%a %lX", pc, off);
+  AsciiSPrint (b, sizeof (b), "LR %a %lX  ESR %lX  FAR %lX", lr, lrOff, c->ESR, c->FAR);
+  ShowCrash (mCrashes == 1 ? 0 : 2, a, b);
+  if (mCrashes == 1) {
+    for (i = 0; i + 3 < 29; i += 4) {
+      LOG ("crash: x%u=%lx %lx %lx %lx\n", (UINT32)i, x[i], x[i + 1], x[i + 2], x[i + 3]);
+    }
+    for (i = 0; i < 14 && fp > 0x40000000ULL && fp < 0x140000000ULL && (fp & 7) == 0; i++) {
+      pc = FindModule (((UINT64 *)(UINTN)fp)[1], &off);
+      LOG ("crash: caller %a+%lx\n", pc, off);
+      fp = ((UINT64 *)(UINTN)fp)[0];
+    }
   }
-  mCrashed = TRUE;
-  CopyMem (&mCrash, Ctx.SystemContextAArch64, sizeof (mCrash));
-  Ctx.SystemContextAArch64->ELR = (UINTN)CrashReport;
+  c->ELR = mCrashes == 1 ? (UINTN)CrashSave : (UINTN)CpuDeadLoop;
 }
 
 VOID CrashCatcherInstall(VOID)
 {
-  EFI_CPU_ARCH_PROTOCOL  *cpu;
-  EFI_STATUS             s = gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&cpu);
+  EFI_CPU_ARCH_PROTOCOL      *cpu;
+  EFI_LOADED_IMAGE_PROTOCOL  *li;
+  EFI_HANDLE                 *h = NULL;
+  UINTN                      n = 0, i;
+  EFI_STATUS                 s = gBS->LocateHandleBuffer (ByProtocol, &gEfiLoadedImageProtocolGuid, NULL, &n, &h);
 
+  for (i = 0; !EFI_ERROR (s) && i < n && mModuleCount < ARRAY_SIZE (mModules); i++) {
+    if (!EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiLoadedImageProtocolGuid, (VOID **)&li)) && li->ImageBase != NULL) {
+      mModules[mModuleCount].Base = (UINTN)li->ImageBase;
+      mModules[mModuleCount].Size = li->ImageSize;
+      ModuleName (li, mModules[mModuleCount].Name, sizeof (mModules[0].Name));
+      mModuleCount++;
+    }
+  }
+  if (h != NULL) {
+    FreePool (h);
+  }
+  s = gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&cpu);
   if (!EFI_ERROR (s)) {
     s = cpu->RegisterInterruptHandler (cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, CrashHandler);
   }
-  LOG ("crash catcher: %r\n", s);
+  LOG ("crash catcher: %r, %u modules\n", s, (UINT32)mModuleCount);
 }

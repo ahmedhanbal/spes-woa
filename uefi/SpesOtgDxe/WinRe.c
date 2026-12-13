@@ -134,6 +134,9 @@ STATIC CONST UINT8 mFont5x7[][5] = {
 STATIC VOID DrawChar(UINTN X, UINTN Y, CHAR8 Ch, UINTN Scale, UINT8 R, UINT8 G, UINT8 B)
 {
   UINT8 col, row, bits;
+  if (Ch >= 'a' && Ch <= 'z') {
+    Ch -= 'a' - 'A';                                     /* the font has capitals only */
+  }
   if ((UINTN)(UINT8)Ch >= ARRAY_SIZE (mFont5x7)) {
     Ch = ' ';
   }
@@ -450,12 +453,15 @@ STATIC BOOLEAN DrawUsb(BOOLEAN Force)
   return ready;
 }
 
-VOID ShowCrash(VOID)
+/* two lines of text in the middle of the screen, away from the rounded corners */
+VOID ShowCrash(UINTN Line, CONST CHAR8 *A, CONST CHAR8 *B)
 {
+  UINTN  y = 1500 + Line * 60;
+
   if (mGop != NULL) {
-    Fill (0, 240, mGop->Mode->Info->HorizontalResolution, 120, 0);
-    DrawStr (MARGIN_X, 250, "A DRIVER CRASHED - LOG SAVED", 4, 255, 60, 60);
-    DrawStr (MARGIN_X, 300, "HOLD POWER AND VOL UP FOR RECOVERY", 3, 255, 180, 0);
+    Fill (0, y, mGop->Mode->Info->HorizontalResolution, 120, 0);
+    DrawStr (60, y + 5, A, 5, 255, 60, 60);
+    DrawStr (60, y + 65, B, 3, 255, 180, 0);
   }
 }
 
