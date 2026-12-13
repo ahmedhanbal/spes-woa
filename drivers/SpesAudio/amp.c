@@ -186,16 +186,19 @@ STATIC CONST CHAR8 *Res(UINT32 R)
 STATIC VOID AmpReset(UINT32 Pin, UINT32 Tile)
 {
   UINTN r = (UINTN)MapPhys (0x00400000u + Tile + Pin * 0x1000u, SIZE_4KB, FALSE);
-  UINT32 ctl, io;
+  UINT32 ctl, io, want;
 
   if (r == 0) {
     return;
   }
   ctl = MmioRead32 (r);
   io  = MmioRead32 (r + 4);
-  if ((ctl & (1u << 9)) == 0 || (io & 2) == 0) {
+  /* egpio pins (bit 11) belong to the LPI island until bit 12 is set: without it the output never reaches the pad
+     (gpio106 read ctl 801 and amp 0x58 did not answer; the same as the touch supply on gpio98) */
+  want = (ctl & ~0x3Fu) | (1u << 9) | ((ctl & (1u << 11)) ? (1u << 12) : 0);     /* no pull, GPIO, output */
+  if (ctl != want || (io & 2) == 0) {
     MmioWrite32 (r + 4, 2);
-    MmioWrite32 (r, (ctl & ~0x3Fu) | (1u << 9));  /* no pull, GPIO, output; drive strength and egpio bits kept */
+    MmioWrite32 (r, want);
   }
   Out ("  amp reset gpio%u: ctl %08x io %08x -> %08x %08x\r\n", Pin, ctl, io, MmioRead32 (r), MmioRead32 (r + 4));
   UnmapPhys ((VOID *)r, SIZE_4KB);
@@ -225,7 +228,7 @@ VOID AmpProbe(VOID)
   /* the amps answer only out of reset; the stock driver also leaves both lines high */
   AmpReset (106, 0x00500000u);                  /* SOUTH, amp 0x58 */
   AmpReset (35, 0x00900000u);                   /* EAST, amp 0x5B */
-  KeStallExecutionProcessor (2000);
+  KeStallExecutionProcessor (5000);
   /* all transfers back to back inside the quiet window (< 2 ms) */
   KeRaiseIrql (DISPATCH_LEVEL, &irql);
   for (i = 0; i < ARRAY_SIZE (probe); i++) {
