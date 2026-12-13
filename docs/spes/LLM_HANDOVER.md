@@ -22,10 +22,12 @@ Update 2026-12-13 (details and register values: HANDOFF.md section 11):
 - **Windows PE ARM64 22621 boots from the SD card to a command window** (reported by Ahmed, 2026-12-13), with the topaz-derived DSDT. Card image: `tools/winpe/mkcard.sh`. Builds 26100 and later cannot boot: the CPU is ARMv8.0 (no `atomics` in /proc/cpuinfo [measured]).
 - **Touch works in Windows PE** (SpesTouch v0.17, mouse mode; Ahmed typed on `osk.exe`, 2026-12-13). Windows PE lacks `mshidkmdf.inf`, which the inbox `hidvhf.inf` includes, so VHF devices do not install there; `mkcard.sh` adds it and `drivers/SpesVhf` is the fallback (not known which of the two took effect). Real touch mode (without `C:\touch.mouse`) is untested on spes.
 - **Windows test loop**: drivers are built by GitHub Actions on push (Ahmed allows pushing to `ahmedhanbal/spes-woa` only). Put the SpesTouch and SpesVhf artifacts in one folder, `DRIVERS=<folder> tools/winpe/mkcard.sh <ISO> boot.wim`, phone in OrangeFox, `tools/winpe/update_card.sh boot.wim <menu image>`. SpesTouch logs to ramoops; `tools/android/read_ramlog.sh` prints it from recovery or Android. `C:\toram.txt` is copied into that log.
-- **USB: controller is up in host mode.** The boost now follows the Type-C state (`TypecPoll()`), it is no longer forced on at boot. Not tested with a stick yet.
+- **USB sticks work in the UEFI** (`DISKS: 1`, 2026-12-13). It took an MCU restart after the PC is unplugged, the D+/D- switch, the boost following the Type-C state (`TypecPoll()`), and a UsbBusDxe fix. Booting from USB and USB inside Windows are untested.
+- **Logs:** the menu writes `\spes-uefi.log` to the WINPE SD card; a crash in any driver is named on screen and in that log.
+- **spes is Ahmed's main phone: never wipe or repartition it** (he declined). SD card, USB drives and RAM boots only.
 - **You can test without Ahmed**: `SPES_AUTOTEST=1 uefi/build_spes_uefi.sh ...`, then `tools/android/uefi_selftest.sh <image> <log>` (fastboot boot, self-test, warm reset to Android, log read from ramoops over adb). Text menu item "Reboot to Android, keep log" does the same by hand; read it with `adb exec-out "su -c 'cat /sys/fs/pstore/console-ramoops-0'" | python tools/android/ramlog.py`.
 
-Still open:
+Original description of the USB blocker (solved):
 - **USB host not detected**: a Rufus "Windows to Go" stick on an OTG adapter does not appear as "USB Storage".
 
 Not started: ACPI for Windows (DSDT from DT), Windows install/boot, GPU, battery (needs a MAX77729 gauge/charger driver rewrite of `drivers/SpesBattery`), Wi-Fi, modem, audio.
