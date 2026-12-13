@@ -2,7 +2,7 @@
 # Build an SD card image with a test Windows PE for spes. Runs on Linux/WSL, writes files only, never a device.
 #   tools/winpe/mkcard.sh <mounted Windows 11 ARM64 22621/22631 ISO> <out.img> [card size in bytes]
 #   tools/winpe/mkcard.sh <ISO> <out.wim>        only the modified boot.wim, to replace sources/boot.wim on a card
-# DRIVERS=<dir> adds the SpesTouch CI artifact found in <dir>/SpesTouch. The on-screen keyboard comes from the ISO.
+# DRIVERS=<dir> adds the SpesTouch CI artifacts found in <dir>/SpesTouch and <dir>/SpesVhf. The on-screen keyboard comes from the ISO.
 # Needs: wimtools mtools dosfstools gdisk python3-hivex llvm
 # 24H2 (26100) and later need ARMv8.1 and do not boot on this SoC.
 set -e
@@ -20,7 +20,13 @@ python3 "$HERE/hive.py" system "$T/SYSTEM"
 # osk.exe with whatever DLLs PE lacks (its layout files in "Microsoft Shared/ink" are already in PE)
 python3 "$HERE/pe_deps.py" "$ISO/sources/install.esd" 1 "$ISO/sources/boot.wim" 1 "$T/osk" osk.exe 2>/dev/null
 
+# hidvhf.inf (the HID side of SpesTouch) includes mshidkmdf.inf; PE has the .sys but not the .inf
+wimlib-imagex extract "$ISO/sources/install.esd" 1 /Windows/INF/mshidkmdf.inf --dest-dir="$T" --no-acls >/dev/null 2>&1
+STORE=$(wimdir "$ISO/sources/install.esd" 1 | grep -iE "/FileRepository/mshidkmdf\.inf_arm64_[^/]+$")
+
 cat > "$T/cmds" <<W
+add '$T/mshidkmdf.inf' /Windows/INF/mshidkmdf.inf
+add '$T/mshidkmdf.inf' '$STORE/mshidkmdf.inf'
 add '$T/SYSTEM' /Windows/System32/config/SYSTEM
 add '$HERE/winpeshl.ini' /Windows/System32/winpeshl.ini
 add '$HERE/spes-init.cmd' /Windows/System32/spes-init.cmd
@@ -34,6 +40,7 @@ if [ -n "$DRIVERS" ]; then
     python3 "$HERE/hive.py" trust "$T/SOFTWARE" "$DRIVERS/SpesTouch/spes-woa-test.cer"
     echo "add '$T/SOFTWARE' /Windows/System32/config/SOFTWARE" >> "$T/cmds"
     echo "add '$DRIVERS/SpesTouch' /spes/SpesTouch" >> "$T/cmds"
+    echo "add '$DRIVERS/SpesVhf' /spes/SpesVhf" >> "$T/cmds"
 fi
 wimlib-imagex update "$T/boot.wim" 1 < "$T/cmds" >/dev/null
 wimlib-imagex verify "$T/boot.wim" | tail -1

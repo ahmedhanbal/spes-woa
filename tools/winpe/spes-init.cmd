@@ -18,6 +18,35 @@ md X:\spes\log 2>nul
 if not exist C:\ subst C: X:\spes\log
 rem plain Windows PE may have no touch input: let the driver act as an absolute mouse
 echo mouse> C:\touch.mouse
-if exist X:\spes\SpesTouch\devcon.exe X:\spes\SpesTouch\devcon.exe install X:\spes\SpesTouch\SpesTouch.inf Root\SpesTouch > C:\devcon.txt 2>&1
-if exist X:\spes\SpesTouch\devcon.exe X:\spes\SpesTouch\devcon.exe status Root\SpesTouch >> C:\devcon.txt 2>&1
+set DC=X:\spes\SpesTouch\devcon.exe
+if not exist %DC% goto osk
+%DC% install X:\spes\SpesTouch\SpesTouch.inf Root\SpesTouch > C:\devcon.txt 2>&1
+call :wait
+rem The HID side: inbox hidvhf.inf needs mshidkmdf.inf, which PE lacks. mkcard.sh adds it; SpesVhf.inf is the fallback.
+%DC% status HID_DEVICE_SYSTEM_VHF > C:\vhf.txt 2>&1
+type C:\vhf.txt >> C:\devcon.txt
+find "running" C:\vhf.txt >nul
+if not errorlevel 1 goto report
+%DC% update X:\spes\SpesVhf\SpesVhf.inf HID_DEVICE_SYSTEM_VHF >> C:\devcon.txt 2>&1
+call :wait
+:report
+rem the touch driver copies C:\toram.txt into its ramoops log
+type C:\devcon.txt > C:\report.tmp
+%DC% status HID* >> C:\report.tmp 2>&1
+%DC% status =Mouse >> C:\report.tmp 2>&1
+pnputil /enum-devices /problem >> C:\report.tmp 2>&1
+ren C:\report.tmp toram.txt
+:osk
 start "" osk.exe
+goto :eof
+
+rem 4 s by the clock
+:wait
+set /a N=4
+:tick
+set S=%TIME:~6,2%
+:same
+if "%TIME:~6,2%"=="%S%" goto same
+set /a N-=1
+if %N% gtr 0 goto tick
+goto :eof

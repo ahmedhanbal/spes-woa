@@ -1,5 +1,5 @@
 ;
-; SpesDisplay.inf - display-only WDDM driver for Redmi Note 12 4G (spes) on the UEFI
+; SpesDisplay.inf - display-only WDDM driver for Redmi Note 11 (spes) on the UEFI
 ; framebuffer (0x5C000000, 1080x2400). Based on the Microsoft KMDOD sample (MS-PL).
 ; Root-enumerated; takes the POST framebuffer over from BasicDisplay through
 ; DxgkCbAcquirePostDisplayOwnership (if that fails the driver does not start and
@@ -58,5 +58,5 @@ HKR,,TypesSupported,0x00010001,7
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesDisplay Installation Disk"
-DeviceDesc       = "Redmi Note 12 Display (spes)"
+DeviceDesc       = "Redmi Note 11 Display (spes)"
 ServiceName      = "SpesDisplay"

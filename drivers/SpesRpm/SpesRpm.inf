@@ -1,5 +1,5 @@
 ;
-; SpesRpm.inf - RPM requests (GLINK over RPM MSG RAM) of Redmi Note 12 4G (spes/spes, SM6225)
+; SpesRpm.inf - RPM requests (GLINK over RPM MSG RAM) of Redmi Note 11 (spes/spes, SM6225)
 ; Root-enumerated KMDF driver: talks to the RPM (clock and regulator votes).
 ;
 
@@ -53,5 +53,5 @@ KmdfLibraryVersion = $KMDFVERSION$
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesRpm Installation Disk"
-DeviceDesc       = "RPM Requests (Redmi Note 12 4G)"
+DeviceDesc       = "RPM Requests (Redmi Note 11)"
 ServiceName      = "SpesRpm"

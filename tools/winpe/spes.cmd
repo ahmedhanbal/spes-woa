@@ -29,7 +29,7 @@ call :wait
 goto loop
 :ready
 echo.
-echo Touch works. Try the keyboard below: type ver and tap Enter.
+echo The driver sees taps. Try the keyboard below: type ver and tap Enter.
 echo Restart with: wpeutil reboot
 endlocal
 goto :eof

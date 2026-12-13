@@ -123,7 +123,7 @@ static NTSTATUS BattQueryInformation(PVOID Context, ULONG BatteryTag, BATTERY_QU
         return CopyOut(Buffer, BufferLength, ReturnedLength, &secs, sizeof(secs));
     }
     case BatteryDeviceName: {
-        static const WCHAR name[] = L"Redmi Note 12 Battery";
+        static const WCHAR name[] = L"Redmi Note 11 Battery";
         return CopyOut(Buffer, BufferLength, ReturnedLength, name, sizeof(name));
     }
     case BatteryManufactureName: {

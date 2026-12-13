@@ -465,6 +465,9 @@ static VOID TouchThread(PVOID Context)
         BOOLEAN irqLow = !TlmmGetInput(&Ctx->PinIrq);
 
         polls++;
+        if ((polls % 200) == 0 && !wasTouching) {
+            LogImportFile();
+        }
         /* Read on IRQ assertion, while fingers are down, and every ~100 ms as a fallback. */
         if (!irqLow && !wasTouching && (polls % 20) != 0) {
             continue;

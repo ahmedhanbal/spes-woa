@@ -1,5 +1,5 @@
 ;
-; SpesBattery.inf - battery for Redmi Note 12 4G (spes/spes, SM6225): sm5602 fuel gauge + bq2589x charger
+; SpesBattery.inf - battery for Redmi Note 11 (spes/spes, SM6225): sm5602 fuel gauge + bq2589x charger
 ; Root-enumerated KMDF battery miniclass (battc.sys).
 ;
 
@@ -55,5 +55,5 @@ KmdfLibraryVersion = $KMDFVERSION$
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesBattery Installation Disk"
-DeviceDesc       = "Redmi Note 12 Battery (sm5602 + bq2589x)"
+DeviceDesc       = "Redmi Note 11 Battery (sm5602 + bq2589x)"
 ServiceName      = "SpesBattery"

@@ -1,5 +1,5 @@
 ;
-; SpesModem.inf - modem DSP (MPSS) + WLAN firmware bring-up for Redmi Note 12 4G (spes/spes, SM6225)
+; SpesModem.inf - modem DSP (MPSS) + WLAN firmware bring-up for Redmi Note 11 (spes/spes, SM6225)
 ; Root-enumerated KMDF driver: TrustZone PAS boot, SMP2P, GLINK/QRTR, pd-mapper/tftp/rmtfs, WLFW.
 ;
 
@@ -53,5 +53,5 @@ KmdfLibraryVersion = $KMDFVERSION$
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesModem Installation Disk"
-DeviceDesc       = "Modem DSP and WLAN firmware (Redmi Note 12 4G)"
+DeviceDesc       = "Modem DSP and WLAN firmware (Redmi Note 11)"
 ServiceName      = "SpesModem"

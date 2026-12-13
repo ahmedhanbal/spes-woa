@@ -1,5 +1,5 @@
 ;
-; SpesWifi.inf - Wi-Fi (WCN3950 via the modem DSP) for Redmi Note 12 4G (spes/spes, SM6225)
+; SpesWifi.inf - Wi-Fi (WCN3950 via the modem DSP) for Redmi Note 11 (spes/spes, SM6225)
 ; Root-enumerated WiFiCx/NetAdapterCx driver. It also boots the modem (replaces SpesModem:
 ; never install both).
 ;
@@ -71,5 +71,5 @@ HKR, , NumberOfNetworkInterfaces, 0x00010001, 1             ; station only, no W
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesWifi Installation Disk"
-DeviceDesc       = "Qualcomm WCN3950 Wi-Fi (Redmi Note 12 4G)"
+DeviceDesc       = "Qualcomm WCN3950 Wi-Fi (Redmi Note 11)"
 ServiceName      = "SpesWifi"

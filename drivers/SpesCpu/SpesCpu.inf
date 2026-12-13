@@ -1,5 +1,5 @@
 ;
-; SpesCpu.inf - CPU frequency (cpufreq-hw) of Redmi Note 12 4G (spes/spes, SM6225)
+; SpesCpu.inf - CPU frequency (cpufreq-hw) of Redmi Note 11 (spes/spes, SM6225)
 ; Root-enumerated KMDF driver: logs and sets the CPU frequency level of both clusters.
 ;
 
@@ -53,5 +53,5 @@ KmdfLibraryVersion = $KMDFVERSION$
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesCpu Installation Disk"
-DeviceDesc       = "CPU Frequency Control (Redmi Note 12 4G)"
+DeviceDesc       = "CPU Frequency Control (Redmi Note 11)"
 ServiceName      = "SpesCpu"

@@ -9,7 +9,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesTouch v0.16 spes (ramoops log, mouse mode, 5 ms polling, count-0 release, frozen-controller watchdog) ====\n");
+    LogPrint("==== SpesTouch v0.17 spes (ramoops log, mouse mode, 5 ms polling, count-0 release, frozen-controller watchdog) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesEvtDeviceAdd);
     config.EvtDriverUnload = SpesEvtDriverUnload;

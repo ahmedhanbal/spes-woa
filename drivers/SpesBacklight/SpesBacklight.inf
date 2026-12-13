@@ -1,5 +1,5 @@
 ;
-; SpesBacklight.inf - panel brightness of Redmi Note 12 4G (spes, SM6225): DCS 0x51 over DSI0
+; SpesBacklight.inf - panel brightness of Redmi Note 11 (spes, SM6225): DCS 0x51 over DSI0
 ; Root-enumerated KMDF driver; level from C:\spes\brightness (0-100).
 ;
 
@@ -53,5 +53,5 @@ KmdfLibraryVersion = $KMDFVERSION$
 ProviderName     = "spes-woa"
 ManufacturerName = "spes-woa"
 DiskName         = "SpesBacklight Installation Disk"
-DeviceDesc       = "Panel Brightness (Redmi Note 12 4G)"
+DeviceDesc       = "Panel Brightness (Redmi Note 11)"
 ServiceName      = "SpesBacklight"

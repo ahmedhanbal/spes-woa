@@ -66,10 +66,12 @@ jobs:
           # Windows on the phone boots with its clock at 2022: keep the cert valid from 2015
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=spes-woa test signing" -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date "2015-01-01") -NotAfter (Get-Date "2045-01-01")
 
-          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW")) {
+          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW", "SpesVhf")) {
             $out = "out\$name"
             New-Item -ItemType Directory -Force $out | Out-Null
-            Copy-Item "drivers\$name\ARM64\Release\$name.sys" $out
+            $sys = "drivers\$name\ARM64\Release\$name.sys"
+            $infOnly = $name -eq "SpesVhf"            # uses inbox binaries
+            if (-not $infOnly) { Copy-Item $sys $out }
             Copy-Item "drivers\$name\$name.inf" $out
 
             & "$bin\x64\stampinf.exe" -f "$out\$name.inf" -d "*" -a "arm64" -v "0.1.${{ github.run_number }}.0" -k "1.15"
@@ -78,7 +80,7 @@ jobs:
             if ($LASTEXITCODE) { throw "inf2cat $name failed" }
 
             Export-Certificate -Cert $cert -FilePath "$out\spes-woa-test.cer" | Out-Null
-            & "$bin\x64\signtool.exe" sign /fd sha256 /sha1 $cert.Thumbprint /s My "$out\$name.sys" "$out\$name.cat"
+            & "$bin\x64\signtool.exe" sign /fd sha256 /sha1 $cert.Thumbprint /s My $(if (-not $infOnly) { "$out\$name.sys" }) "$out\$name.cat"
             if ($LASTEXITCODE) { throw "signtool $name failed" }
 
             if ($devcon) { Copy-Item $devcon.FullName $out } else { Write-Warning "devcon arm64 not found" }
@@ -89,6 +91,11 @@ jobs:
         with:
           name: SpesTouch-arm64
           path: out/SpesTouch
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesVhf-arm64
+          path: out/SpesVhf
 
       - uses: actions/upload-artifact@v4
         with:

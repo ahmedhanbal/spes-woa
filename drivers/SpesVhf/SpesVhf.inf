@@ -1,0 +1,43 @@
+;
+; SpesVhf.inf - installs the Virtual HID Framework device (the HID side of SpesTouch / SpesButtons) where the
+; inbox hidvhf.inf cannot: it includes mshidkmdf.inf, which Windows PE does not have. Uses only inbox binaries.
+; Full Windows does not need this. Install: devcon update SpesVhf.inf HID_DEVICE_SYSTEM_VHF
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %ProviderName%
+CatalogFile = SpesVhf.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesVhf_Device, HID_DEVICE_SYSTEM_VHF
+
+[SpesVhf_Device.NT]
+
+[SpesVhf_Device.NT.HW]
+AddReg = SpesVhf_HwAddReg
+
+[SpesVhf_HwAddReg]
+HKR,,DeviceResetNotificationEnabled,0x10001,1
+
+[SpesVhf_Device.NT.Services]
+AddService = mshidkmdf, 0x00000002, SpesVhf_Service
+
+[SpesVhf_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %12%\mshidkmdf.sys
+
+[Strings]
+ProviderName = "spes-woa"
+DeviceDesc   = "Virtual HID device (Redmi Note 11)"
+ServiceName  = "Pass-through HID to KMDF Filter Driver"

@@ -134,3 +134,30 @@ VOID LogHex(PCSTR Prefix, const UCHAR *Buf, ULONG Len)
     RtlStringCbLengthA(line, sizeof(line), &pos);
     LogWrite(line, pos);
 }
+
+/* Lets a script put text into the ramoops log, which is the only way out of Windows PE on this phone. */
+VOID LogImportFile(VOID)
+{
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\toram.txt");
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h;
+    CHAR buf[256];
+    ULONG total = 0;
+
+    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | DELETE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0,
+                                 FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+                                 NULL, 0))) {
+        return;                                   /* not there, or still being written */
+    }
+    LogPrint("---- C:\\toram.txt ----\n");
+    while (total < 0x5000 && NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &iosb, buf, sizeof(buf) - 1, NULL, NULL)) &&
+           iosb.Information > 0) {
+        buf[iosb.Information] = 0;                /* LogWrite also hands it to DbgPrint as a string */
+        LogWrite(buf, iosb.Information);
+        total += (ULONG)iosb.Information;
+    }
+    LogPrint("---- end ----\n");
+    ZwClose(h);
+}
