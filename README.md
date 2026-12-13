@@ -5,36 +5,44 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 > **LLM / new contributor: start with [`docs/spes/LLM_HANDOVER.md`](docs/spes/LLM_HANDOVER.md).** It has the rules, setup for Ubuntu/WSL2, current state and next steps.
 
 <p align="center">
-  <img src="docs/spes/screenshots/about.png" width="30%" alt="Settings > About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
-  <img src="docs/spes/screenshots/settings.png" width="30%" alt="Windows 11 Settings on the Redmi Note 11">
-  <img src="docs/spes/screenshots/task-manager.png" width="30%" alt="Task Manager showing the Snapdragon 680 with 8 cores">
+  <img src="docs/spes/screenshots/desktop.jpg" width="30%" alt="Windows 11 desktop on the Redmi Note 11">
+  <img src="docs/spes/screenshots/start-menu.jpg" width="30%" alt="Start menu, drawn by the Adreno 610">
+  <img src="docs/spes/screenshots/about.jpg" width="30%" alt="Settings, About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
 </p>
-<p align="center"><i>Windows 11 Pro ARM64 on the Redmi Note 11, running from a USB stick (2026-12-13)</i></p>
+<p align="center">
+  <img src="docs/spes/screenshots/device-manager.jpg" width="30%" alt="Device Manager with the battery, GPU, Wi-Fi and processor devices">
+  <img src="docs/spes/screenshots/wifi.jpg" width="30%" alt="Task Manager: Qualcomm WCN3950 Wi-Fi connected with 802.11n">
+  <img src="docs/spes/screenshots/task-manager.jpg" width="30%" alt="Task Manager: Snapdragon 680 with 8 cores and Wi-Fi traffic">
+</p>
+<p align="center"><i>Windows 11 Pro ARM64 running from the phone's own storage, started without a PC (2026-12-14)</i></p>
 
 ## Status
 
-The UEFI menu boots on spes (display and buttons work). Touch works in the menu. Windows PE (ARM64 22621) boots from the SD card, with working touch input and an on-screen keyboard. Full Windows 11 runs from a USB stick up to the desktop with working touch. Audio, Wi-Fi and GPU acceleration do not work yet. This repo is the starting point: a renamed copy of the working
-[topaz-woa](https://github.com/MakrSas/topaz-woa) port (Redmi Note 12 4G, same SoC family), plus the
-spes data collected so far.
+Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to Android. Tested on one phone (4 GB RAM).
 
-What exists for spes today:
+| Feature | State |
+|---|---|
+| UEFI boot menu: Windows, Android, OrangeFox, Fastboot | works, from `boot_b` or with `fastboot boot` |
+| Display, touch (10 points) | works |
+| Adreno 610, desktop drawn by the GPU | works at 600 MHz |
+| CPU at its stock top speeds | works |
+| Wi-Fi (WPA2, 802.11g and n) | works |
+| Battery level | works, read only |
+| Volume buttons | work |
+| USB host | works when the drive is attached in the boot menu |
+| Speaker | in progress: Windows sees the device, no sound yet |
+| Mobile data, calls, Bluetooth, camera, sensors, standby | not working |
 
-- a hardware/memory-map dump of the phone (`docs/spes/hw-snapshots/`, script in `tools/android/`)
-- a spes UEFI memory-map patch for Mu-Silicium (`uefi/patches/mu-memorymap-spes.patch`), dry-run applied only
-- a max77729 OTG-boost variant of the UEFI USB/boot DXE (`uefi/SpesOtgDxe`, `SPES_CHG_MAX77729`), not built or run
-- measured max77729 charger register snapshots and the topaz-vs-spes hardware comparison (`docs/spes/HANDOFF.md`)
+Do not install Windows 11 24H2 or later: it does not start on this SoC. The steps in `tools/winusb/install` are for this
+phone only, and changing partitions or boot slots can cost you your data. Details and measured facts: `docs/spes/HANDOFF.md`.
 
-Not done: building the UEFI for spes, any boot on hardware, touch AVDD change, Type-C/PD and battery
-for max77729, DSDT for spes. Start with `docs/spes/HANDOFF.md`.
+Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same SoC family.
 
-## Naming caveat
+## Naming
 
-Every file, directory and identifier was renamed Topaz/tapas -> Spes/spes, but the logic is still
-the topaz code. Comments and hardware logic (bq25890 charger, rt1711h Type-C, sm5602 gauge, ln8000,
-FT5452 AVDD on GPIO36, ...) describe topaz until ported. The only spes-specific code so far is the
-`#ifdef SPES_CHG_MAX77729` path in `uefi/SpesOtgDxe/SpesOtgDxe.c`. The Windows hardware IDs
-(`TPZ...`) and the AML in `uefi/acpi/spes-DSDT-xhci.aml` are unchanged from topaz.
-Originals are untouched in `docs/reference-topaz/` and `uefi/patches/reference-tapas/`.
+Files and identifiers were renamed from Topaz/tapas to Spes/spes. Code that is specific to spes: the max77729 charger, gauge and
+Type-C parts, the memory addresses, the audio path for the older Elite firmware and the aw87559 amps. The originals are in
+`docs/reference-topaz/` and `uefi/patches/reference-tapas/`.
 
 ## Directory structure
 
@@ -52,7 +60,7 @@ spes-woa/
 │       ├── ROADMAP.md, NOTES_*.md, P*_*.md, HANDOFF_*.md, STATUS_wifi.md ...
 │       └── logs/                 Battery/Modem logs from topaz
 ├── uefi/
-│   ├── build_spes_uefi.sh        builds the UEFI from a Mu-Silicium checkout (inherited, not yet run for spes)
+│   ├── build_spes_uefi.sh        builds the UEFI from a Mu-Silicium checkout 
 │   ├── mu_v4pack.sh              repacks the image as boot header v4 (edit hardcoded paths)
 │   ├── SpesOtgDxe/               DXE driver: USB host/OTG boost, boot menu, A/B slot, modem/WLAN firmware bring-up
 │   ├── SpesBootGraphicsLib/      boot picture / full-screen text mode
@@ -66,7 +74,7 @@ spes-woa/
 │       └── reference-tapas/          original tapas memory-map patch and obsolete no-USB diff, unchanged
 ├── drivers/                      Windows drivers (WDF/KMDF + display), topaz logic under spes names
 │   ├── SpesTouch/  SpesDisplay/  SpesBacklight/  SpesButtons/
-│   ├── SpesBattery/              bq25890/rt1711h/sm5602/ln8000 code: needs a max77729 rewrite
+│   ├── SpesBattery/              max77729.c for spes; the topaz files next to it are not built
 │   ├── SpesCpu/  SpesRpm/  SpesGpu/  SpesGpuW/  SpesWifi/  SpesModem/
 ├── mesa-overlay/                 Mesa freedreno WDDM overlay and patches (spesgpu_*)
 ├── tools/
