@@ -35,6 +35,7 @@ Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to
 
 Do not install Windows 11 24H2 or later: it does not start on this SoC. The steps in `tools/winusb/install` are for this
 phone only, and changing partitions or boot slots can cost you your data. Details and measured facts: `docs/spes/HANDOFF.md`.
+What comes next: `docs/spes/ROADMAP.md`.
 
 Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same SoC family.
 
