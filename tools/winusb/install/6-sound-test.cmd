@@ -13,6 +13,8 @@ certutil -addstore -f TrustedPublisher "SpesAudio\spes-woa-test.cer" >> %L% 2>&1
 echo on> C:\spes\audio.arm
 echo on> C:\spes\amp.probe
 SpesAudio\devcon.exe remove Root\SpesAudio >> %L% 2>&1
+rem show only this run below
+move /y C:\SpesAudio.log C:\SpesAudio.old.log >nul 2>&1
 SpesAudio\devcon.exe install SpesAudio\SpesAudio.inf Root\SpesAudio >> %L% 2>&1
 echo Waiting for the sound processor...
 timeout /t 20 /nobreak >nul
