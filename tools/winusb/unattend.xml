@@ -13,6 +13,7 @@
       </RunSynchronous>
     </component>
   </settings>
+  <!-- the user must not have the same name as the computer (SPES): Windows then creates no account at all -->
   <settings pass="oobeSystem">
     <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <InputLocale>0409:00000409</InputLocale>
@@ -34,7 +35,7 @@
       <UserAccounts>
         <LocalAccounts>
           <LocalAccount wcm:action="add">
-            <Name>spes</Name>
+            <Name>ahmed</Name>
             <Group>Administrators</Group>
             <Password><Value></Value><PlainText>true</PlainText></Password>
           </LocalAccount>
@@ -42,7 +43,7 @@
       </UserAccounts>
       <AutoLogon>
         <Enabled>true</Enabled>
-        <Username>spes</Username>
+        <Username>ahmed</Username>
         <Password><Value></Value><PlainText>true</PlainText></Password>
         <LogonCount>9999999</LogonCount>
       </AutoLogon>
