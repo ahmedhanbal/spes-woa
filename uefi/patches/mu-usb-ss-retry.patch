@@ -1,0 +1,29 @@
+diff --git a/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbEnumer.c b/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbEnumer.c
+index f401aa3..4686d4b 100644
+--- a/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbEnumer.c
++++ b/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbEnumer.c
+@@ -865,7 +865,9 @@ DeviceRetry:
+ 
+   // Below code is ensuring the device can be executed with SS.
+   // Some device FW might execute with SS later but it would produce failure if the device is already enumerated with HS.
+-  if (  (RetryCount > 0)
++  // spes: the port has no working SuperSpeed lanes under UEFI, so a USB 3 device always ends up here; waiting for SS only costs time.
++  if (  FALSE
++     && (RetryCount > 0)
+      && (Bus->Usb2Hc != NULL)
+      && (Bus->Usb2Hc->MajorRevision >= 0x3)
+      && (Child->IsSSDev)
+diff --git a/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbHub.c b/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbHub.c
+index 4b4e653..595b7fc 100644
+--- a/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbHub.c
++++ b/MdeModulePkg/Bus/Usb/UsbBusDxe/UsbHub.c
+@@ -1194,7 +1194,8 @@ UsbRootHubResetPort (
+          && (Bus->Usb2Hc->MajorRevision >= 0x3)
+          && (Bus->Devices[Index]->IsSSDev)
+          && (Bus->Devices[Index]->Speed < EFI_USB_SPEED_SUPER)
+-         && (Bus->Devices[Index]->DevDesc->Desc.DeviceClass != USB_HUB_CLASS_CODE))
++         && (  (Bus->Devices[Index]->DevDesc == NULL) // freed by the retry path of UsbEnumerateNewDev
++            || (Bus->Devices[Index]->DevDesc->Desc.DeviceClass != USB_HUB_CLASS_CODE)))
+       {
+         DEBUG ((DEBUG_INFO, "Found the device matched, Index = %d, Port = %X, ParentIf = %X\n", Index, Port, RootIf));
+         DEBUG ((DEBUG_INFO, "This is a USB 3 device and it need a longer waiting time for super speed.\n"));
