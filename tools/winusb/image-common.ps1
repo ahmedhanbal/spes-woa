@@ -27,12 +27,35 @@ public static class BcdStore {
   [DllImport("offreg.dll")] static extern uint ORCloseKey(IntPtr k);
   [DllImport("offreg.dll")] static extern uint ORCloseHive(IntPtr h);
   static void Ok(uint rc, string what) { if (rc != 0) throw new System.ComponentModel.Win32Exception((int)rc, what + ": error " + rc); }
+  [DllImport("offreg.dll", CharSet = CharSet.Unicode)] static extern uint OREnumKey(IntPtr h, uint i, System.Text.StringBuilder n, ref uint c, IntPtr cls, IntPtr cc, IntPtr t);
+  // For a volume in a mounted VHDX bcdedit stores "partition in <PC path>\x.vhdx", which the phone cannot find: keep only
+  // the partition and disk GUIDs, as for a real disk. Element: 16 bytes options, then u32 type 6, flags, size, 0,
+  // partition GUID, u32 parent (0 = disk, 6 = file), u32 0 = GPT, disk GUID, 16 bytes 0.
+  public static byte[] PlainDevice(byte[] d) {
+    if (d.Length < 88 || BitConverter.ToInt32(d, 16) != 6) throw new Exception("unexpected BCD device");
+    var r = new byte[88]; Array.Copy(d, r, 72); r[24] = 0x48; r[25] = r[26] = r[27] = 0; Array.Clear(r, 48, 4);
+    return r;
+  }
+  static void PlainDevices(IntPtr h) {
+    IntPtr os, e; Ok(OROpenKey(h, "Objects", out os), "Objects");
+    for (uint i = 0; ; i++) {
+      var n = new System.Text.StringBuilder(64); uint c = 64;
+      if (OREnumKey(os, i, n, ref c, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero) != 0) break;
+      foreach (var x in new[] { "11000001", "21000001" }) {
+        if (OROpenKey(os, n + "\\Elements\\" + x, out e) != 0) continue;
+        uint t, z = 4096; var d = new byte[4096]; Ok(ORGetValue(e, null, "Element", out t, d, ref z), "Element");
+        Array.Resize(ref d, (int)z); d = PlainDevice(d); Ok(ORSetValue(e, "Element", 3, d, (uint)d.Length), "Element"); ORCloseKey(e);
+      }
+    }
+    ORCloseKey(os);
+  }
   public static void MarkSystem(string from, string to) {
     IntPtr h, k; Ok(OROpenHive(from, out h), "OROpenHive"); Ok(OROpenKey(h, "Description", out k), "Description");
     var sz = System.Text.Encoding.Unicode.GetBytes("BCD00000000\0");
     Ok(ORSetValue(k, "KeyName", 1, sz, (uint)sz.Length), "KeyName");
     Ok(ORSetValue(k, "System", 4, BitConverter.GetBytes(1), 4), "System");
     Ok(ORSetValue(k, "TreatAsSystem", 4, BitConverter.GetBytes(1), 4), "TreatAsSystem");
+    PlainDevices(h);
     ORCloseKey(k); Ok(ORSaveHive(h, to, 6, 1), "ORSaveHive"); ORCloseHive(h);
   }
   public static uint SystemFlag(string f) {
@@ -175,6 +198,7 @@ function New-BootStore($s, $w) {
     [BcdStore]::MarkSystem($bcd, $mark)
     if ([BcdStore]::SystemFlag($mark) -ne 1) { throw 'the BCD was not marked as system store' }
     Run bcdedit.exe /store $mark /enum '{default}'              # still a valid store
+    if ([Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($mark)) -match 'vhdx') { throw 'the BCD still names the virtual disk file' }
     $to = "$s\EFI\Microsoft\Boot\BCD"
     Copy-Item -Force $mark $to
     if ((Get-FileHash $mark).Hash -ne (Get-FileHash $to).Hash) { throw 'BCD was not copied correctly' }
