@@ -127,7 +127,7 @@ static NTSTATUS BattQueryInformation(PVOID Context, ULONG BatteryTag, BATTERY_QU
         return CopyOut(Buffer, BufferLength, ReturnedLength, name, sizeof(name));
     }
     case BatteryManufactureName: {
-        static const WCHAR name[] = L"Xiaomi (sm5602)";
+        static const WCHAR name[] = L"Xiaomi (max77729)";
         return CopyOut(Buffer, BufferLength, ReturnedLength, name, sizeof(name));
     }
     case BatteryUniqueID: {

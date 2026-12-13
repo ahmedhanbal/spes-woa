@@ -434,13 +434,13 @@ STATIC VOID ModemWatch(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
 /*
  * GSI firmware for IPA (SIM / mobile data stage 2, docs/P9_sim.md). Like Linux ipa_main.c
  * ipa_firmware_load(): qcom_mdt_load(ipa_fws, PAS id 15) into the DT memory region
- * ipa_fw_region 0x55B00000 (64 KiB, inside our "PIL Reserved" 0x4AB00000..0x56300000), segments
+ * ipa_fw_region 0x56600000 (64 KiB, inside our "PIL Reserved" 0x4AB00000..0x56617000), segments
  * relocated (p_paddr - min) into it, then auth_and_reset. Android does this at 10.7 s, before the
  * modem (19.4 s). Needs the IPA clock: only after SpesRpm published its acked vote for this boot
  * (volatile key Services\SpesRpm\State IpaClockKhz). Opt-in: C:\spes\fw\ipa.on.
  */
 #define PAS_ID_IPA        15
-#define IPA_FW_PA         0x55B00000u
+#define IPA_FW_PA         0x56600000u           /* spes DT; topaz has 0x55B00000, which is ADSP memory here */
 #define IPA_FW_SIZE       0x00010000u
 #define GSI_STATUS_PA     (0x05804000u + 0x1F000u)   /* GSI_STATUS, EE 0: bit 0 ENABLED */
 

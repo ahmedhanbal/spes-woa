@@ -1,5 +1,5 @@
 /*
- * SpesBattery: battery miniclass for Redmi Note 12 4G (sm5602 fuel gauge + bq2589x charger).
+ * SpesBattery: battery miniclass for Redmi Note 11 (max77729 fuel gauge and charger, read only).
  * Root-enumerated KMDF driver, structure follows the WDK "simbatt" sample.
  */
 #include <initguid.h>
@@ -14,7 +14,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBattery v0.12 (ln8000 charge pump test, IBUS 1 A, bq off first) ====\n");
+    LogPrint("==== SpesBattery v1.0 spes (max77729, read only) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesEvtDeviceAdd);
     config.EvtDriverUnload = SpesEvtDriverUnload;
