@@ -55,7 +55,11 @@ static EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 static EVT_WDF_DEVICE_D0_ENTRY         EvtD0Entry;
 static EVT_WDF_DEVICE_D0_EXIT          EvtD0Exit;
 
-/* Report 1: System Power Down. Report 2: Volume Increment/Decrement. */
+/*
+ * Report 1: System Power Down. Report 2: Volume Increment/Decrement.
+ * Report 3 (v0.5): the power key again on a vendor page, for tools/winboot/powerlock.cs. Windows does not hand the System
+ * Control collection to raw input clients: the helper registered for it and got nothing while the key was pressed.
+ */
 static const UCHAR g_ReportDescriptor[] = {
     0x05, 0x01,        /* Usage Page (Generic Desktop) */
     0x09, 0x80,        /* Usage (System Control) */
@@ -75,6 +79,14 @@ static const UCHAR g_ReportDescriptor[] = {
     0x09, 0xEA,        /*   Volume Decrement */
     0x81, 0x02,
     0x95, 0x06, 0x81, 0x03,
+    0xC0,
+    0x06, 0x5E, 0xFF,  /* Usage Page (Vendor 0xFF5E) */
+    0x09, 0x01,        /* Usage (1) */
+    0xA1, 0x01,
+    0x85, 0x03,        /*   Report ID 3 */
+    0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x01,
+    0x09, 0x02,        /*   Usage (2): 1 = power key down, 0 = up */
+    0x81, 0x02,
     0xC0,
 };
 
@@ -265,6 +277,7 @@ static VOID PollThread(PVOID Context)
         if (changed & RT_KPDPWR) {
             LogPrint("keys: power=%u\n", (rt & RT_KPDPWR) ? 1 : 0);
             SendReport(ctx, 1, (rt & RT_KPDPWR) ? 1 : 0);
+            SendReport(ctx, 3, (rt & RT_KPDPWR) ? 1 : 0);
         }
         ctx->LastRt = rt;
         if (vol != ctx->LastVol) {
@@ -285,7 +298,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesButtons v0.4 (Vol+) ====\n");
+    LogPrint("==== SpesButtons v0.5 (power key also on a vendor page) ====\n");
     WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
     config.EvtDriverUnload = EvtDriverUnload;
     status = WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
