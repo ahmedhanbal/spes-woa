@@ -27,7 +27,6 @@
 
 #define RAMOOPS_CONSOLE       0x5D100000UL
 #define RAMOOPS_PMSG          0x5D200000UL       /* second place for the final copies: own header */
-#define RAMOOPS_CONSOLE_SIZE  0x00100000UL
 #define PERSISTENT_RAM_SIG    0x43474244U          /* "DBGC" */
 
 typedef struct {
@@ -37,56 +36,45 @@ typedef struct {
   UINT8   Data[];
 } PERSISTENT_RAM_BUFFER;
 
-STATIC BOOLEAN  mRamReady;
-
+/*
+ * DRAM is not refreshed during a reset and some bits decay, so every line goes into 16 copies in two zones
+ * (each zone has its own header) as it is logged; tools/android/ramlog.py takes a bitwise majority vote.
+ */
 #define LOG_COPIES       16
 #define LOG_COPY_STRIDE  0x8000
 
+STATIC PERSISTENT_RAM_BUFFER  *mZones[] = {
+  (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE, (PERSISTENT_RAM_BUFFER *)RAMOOPS_PMSG
+};
+STATIC BOOLEAN  mRamReady;
+STATIC UINTN    mRamPos;
+
 VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
 {
-  PERSISTENT_RAM_BUFFER  *b = (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE;
+  UINTN  z, c;
+  UINT8  *d;
 
   if (!mRamReady) {
-    b->Sig   = PERSISTENT_RAM_SIG;
-    b->Start = 0;
-    b->Size  = 0;
+    for (z = 0; z < ARRAY_SIZE (mZones); z++) {
+      ZeroMem (mZones[z]->Data, LOG_COPIES * LOG_COPY_STRIDE);
+      mZones[z]->Sig   = PERSISTENT_RAM_SIG;
+      mZones[z]->Size  = LOG_COPIES * LOG_COPY_STRIDE;
+      mZones[z]->Start = mZones[z]->Size;
+      WriteBackDataCacheRange (mZones[z], sizeof (PERSISTENT_RAM_BUFFER) + LOG_COPIES * LOG_COPY_STRIDE);
+    }
     mRamReady = TRUE;
   }
-  if (b->Size == LOG_COPIES * LOG_COPY_STRIDE) {
-    return;                                        /* final copies are in place */
-  }
-  if (b->Size + Len > RAMOOPS_CONSOLE_SIZE - sizeof (*b)) {
+  if (mRamPos + Len > LOG_COPY_STRIDE) {
     return;                                        /* full: keep the start of the log */
   }
-  CopyMem (b->Data + b->Size, Str, Len);
-  WriteBackDataCacheRange (b->Data + b->Size, Len);
-  b->Size += (UINT32)Len;
-  b->Start = b->Size;
-  WriteBackDataCacheRange (b, sizeof (*b));
-}
-
-/*
- * DRAM is not refreshed during the reset and some bits decay. Before a planned reset, fill the zone with
- * copies; tools/android/ramlog.py takes a bitwise majority vote.
- */
-STATIC VOID ReplicateTo(PERSISTENT_RAM_BUFFER *b, CONST CHAR8 *Log, UINTN Len)
-{
-  UINTN  i;
-
-  ZeroMem (b->Data, LOG_COPIES * LOG_COPY_STRIDE);
-  for (i = 0; i < LOG_COPIES; i++) {
-    CopyMem (b->Data + i * LOG_COPY_STRIDE, Log, MIN (Len, LOG_COPY_STRIDE));
+  for (z = 0; z < ARRAY_SIZE (mZones); z++) {
+    for (c = 0; c < LOG_COPIES; c++) {
+      d = mZones[z]->Data + c * LOG_COPY_STRIDE + mRamPos;
+      CopyMem (d, Str, Len);
+      WriteBackDataCacheRange (d, Len);
+    }
   }
-  b->Sig   = PERSISTENT_RAM_SIG;
-  b->Size  = LOG_COPIES * LOG_COPY_STRIDE;
-  b->Start = b->Size;
-  WriteBackDataCacheRange (b, sizeof (*b) + LOG_COPIES * LOG_COPY_STRIDE);
-}
-
-VOID RamLogReplicate(CONST CHAR8 *Log, UINTN Len)
-{
-  ReplicateTo ((PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE, Log, Len);
-  ReplicateTo ((PERSISTENT_RAM_BUFFER *)RAMOOPS_PMSG, Log, Len);
+  mRamPos += Len;
 }
 
 /* ---- self-test watchdog -------------------------------------------------------- */

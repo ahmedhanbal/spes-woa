@@ -430,6 +430,7 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
  * the touch code, so never from a timer). Returns the CC state, 0xFF = MCU did not answer.
  */
 STATIC UINT8 mCcLast = 0xFF;
+STATIC UINTN mSourcePolls;                              /* polls (2 per second) since the OTG device was attached */
 STATIC UINT8 mBoostReg, mSwitchReg;                     /* read back, shown on the touch page */
 
 /* Run one opcode on the Type-C MCU (max77729_i2c_opcode_write/read in the Linux driver); one data byte each way. */
@@ -518,6 +519,10 @@ UINT8 TypecPoll(VOID)
       LOG ("typec: %u -> %u (%r)\n", mCcLast, cc, s);
     }
     mCcLast = cc;
+    mSourcePolls = 0;
+  } else if (cc == MAX_CC_SOURCE && ++mSourcePolls == 8 && DiagUsbDisks () == 0) {
+    MaxDump ("source, no disk after 4 s");
+    DiagUsb ();
   }
   GeniSelect (old);
   return cc;
@@ -702,7 +707,6 @@ STATIC VOID RebootWithReason(UINT8 Reason)
     pon->GetSpareReg (0, EFI_PM_PON_SOFT_SPARE, &after);
   }
   ConPrint ("  PON soft spare: %02x -> %02x (%r)\r\n", before, after, s);
-  RamLogReplicate (mLog, mLogLen);
   gBS->Stall (2 * 1000 * 1000);
   gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
 }
@@ -836,12 +840,9 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
   MaxDump ("rtb");
   DiagUsb ();
   LOG ("selftest: checkpoint before the usb switch\n");
-  RamLogReplicate (mLog, mLogLen);
   MaxUsbSwitch ();                                      /* harmless with a PC attached: already on USB */
-  RamLogReplicate (mLog, mLogLen);
   TouchDiag ();
   LOG ("selftest: done, warm reset\n");
-  RamLogReplicate (mLog, mLogLen);
   gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
 #endif
 
@@ -891,7 +892,6 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
       GeniSelect (SPES_SE1_BASE);
       MaxOtgSet (FALSE);                                /* no 5 V on VBUS across the reset */
 #endif
-      RamLogReplicate (mLog, mLogLen);
       gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
     }
     if (choice == MENU_LOG || choice == MENU_USB) {
