@@ -38,6 +38,8 @@ VOID       DiagUsb (VOID);
 UINTN      DiagUsbDisks (VOID);
 UINTN      DiagDisks (UINT32 *SdMb);
 UINT32     DiagUsbPorts (UINT32 *Port2);
+VOID       CrashCatcherInstall (VOID);
+VOID       ShowCrash (VOID);                /* WinRe.c */
 VOID       TouchDiag (VOID);                /* WinRe.c */
 
 EFI_STATUS GeniOpen (CONST SPES_SE *Se);

@@ -18,7 +18,10 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Library/PeCoffGetEntryPointLib.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/Cpu.h>
+#include <Protocol/LoadedImage.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/PciIo.h>
 #include <Protocol/SimpleFileSystem.h>
@@ -350,4 +353,78 @@ UINTN DiagDisks(UINT32 *SdMb)
   }
   FreePool (h);
   return disks;
+}
+
+/* ---- crash catcher -------------------------------------------------------------- */
+
+/*
+ * A crash in some driver normally leaves one small line on the screen. Keep the registers, then resume in
+ * CrashReport(), which runs as ordinary code: it names the driver, saves the log to the SD card and stops.
+ */
+STATIC EFI_SYSTEM_CONTEXT_AARCH64  mCrash;
+STATIC BOOLEAN                     mCrashed;
+
+STATIC VOID LogAddress(CONST CHAR8 *Name, UINT64 Addr)
+{
+  EFI_HANDLE                 *h = NULL;
+  EFI_LOADED_IMAGE_PROTOCOL  *li;
+  UINTN                      n = 0, i;
+  CHAR8                      *pdb;
+
+  if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiLoadedImageProtocolGuid, NULL, &n, &h))) {
+    for (i = 0; i < n; i++) {
+      if (!EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiLoadedImageProtocolGuid, (VOID **)&li)) &&
+          Addr >= (UINTN)li->ImageBase && Addr < (UINTN)li->ImageBase + li->ImageSize) {
+        pdb = PeCoffLoaderGetPdbPointer (li->ImageBase);
+        LOG ("crash: %a=%lx = base %lx + %lx %a\n", Name, Addr, (UINT64)(UINTN)li->ImageBase,
+             Addr - (UINTN)li->ImageBase, pdb != NULL ? pdb : "(no name)");
+        FreePool (h);
+        return;
+      }
+    }
+    FreePool (h);
+  }
+  LOG ("crash: %a=%lx (no module)\n", Name, Addr);
+}
+
+STATIC VOID CrashReport(VOID)
+{
+  UINT64  *x = &mCrash.X0, fp = mCrash.FP;
+  UINTN   i;
+
+  gBS->RestoreTPL (TPL_APPLICATION);
+  LOG ("crash: esr=%lx far=%lx spsr=%lx sp=%lx\n", mCrash.ESR, mCrash.FAR, mCrash.SPSR, mCrash.SP);
+  LogAddress ("pc", mCrash.ELR);
+  LogAddress ("lr", mCrash.LR);
+  for (i = 0; i + 3 < 29; i += 4) {
+    LOG ("crash: x%u=%lx %lx %lx %lx\n", (UINT32)i, x[i], x[i + 1], x[i + 2], x[i + 3]);
+  }
+  for (i = 0; i < 12 && fp > 0x40000000ULL && fp < 0x140000000ULL && (fp & 7) == 0; i++) {
+    LogAddress ("caller", ((UINT64 *)(UINTN)fp)[1]);
+    fp = ((UINT64 *)(UINTN)fp)[0];
+  }
+  LogToCard ();
+  ShowCrash ();
+  CpuDeadLoop ();
+}
+
+STATIC VOID EFIAPI CrashHandler(IN CONST EFI_EXCEPTION_TYPE Type, IN CONST EFI_SYSTEM_CONTEXT Ctx)
+{
+  if (mCrashed) {
+    gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);        /* crashed again while reporting */
+  }
+  mCrashed = TRUE;
+  CopyMem (&mCrash, Ctx.SystemContextAArch64, sizeof (mCrash));
+  Ctx.SystemContextAArch64->ELR = (UINTN)CrashReport;
+}
+
+VOID CrashCatcherInstall(VOID)
+{
+  EFI_CPU_ARCH_PROTOCOL  *cpu;
+  EFI_STATUS             s = gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&cpu);
+
+  if (!EFI_ERROR (s)) {
+    s = cpu->RegisterInterruptHandler (cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, CrashHandler);
+  }
+  LOG ("crash catcher: %r\n", s);
 }

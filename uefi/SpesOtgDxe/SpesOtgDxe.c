@@ -570,8 +570,9 @@ UINT8 TypecPoll(VOID)
     mCcRaw = cc;
   }
   cc &= 7;
-  if (cc == MAX_CC_NONE && ++mEmptyPolls == 12 && !mMcuReset) {
-    mMcuReset = TRUE;                                   /* empty for 6 s: one restart of the MCU */
+  if (cc == MAX_CC_NONE && ++mEmptyPolls == 3 && !mMcuReset) {
+    /* as ABL leaves it the MCU never reports an OTG adapter; after a restart it does [measured] */
+    mMcuReset = TRUE;
     MaxMcuReset ();
     MaxCcInit ("after reset");
   } else if (cc == MAX_CC_NONE && mEmptyPolls == 24 && !mForced) {
@@ -922,6 +923,7 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
    * back before returning to the event dispatcher.
    */
   gBS->RestoreTPL (TPL_APPLICATION);
+  CrashCatcherInstall ();
 
 #ifdef SPES_AUTOTEST
   /* unattended: log the hardware state into ramoops and go back to Android (tools/android/uefi_selftest.sh) */

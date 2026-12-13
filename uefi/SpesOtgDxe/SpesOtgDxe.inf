@@ -38,6 +38,7 @@
   BmpSupportLib
   BootGraphicsLib
   DevicePathLib
+  PeCoffGetEntryPointLib
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid
@@ -49,6 +50,8 @@
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
   gEfiDevicePathProtocolGuid
+  gEfiCpuArchProtocolGuid
+  gEfiLoadedImageProtocolGuid
 
 [Guids]
   gEfiFileInfoGuid

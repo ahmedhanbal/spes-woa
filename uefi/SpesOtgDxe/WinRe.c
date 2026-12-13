@@ -450,6 +450,15 @@ STATIC BOOLEAN DrawUsb(BOOLEAN Force)
   return ready;
 }
 
+VOID ShowCrash(VOID)
+{
+  if (mGop != NULL) {
+    Fill (0, 240, mGop->Mode->Info->HorizontalResolution, 120, 0);
+    DrawStr (MARGIN_X, 250, "A DRIVER CRASHED - LOG SAVED", 4, 255, 60, 60);
+    DrawStr (MARGIN_X, 300, "HOLD POWER AND VOL UP FOR RECOVERY", 3, 255, 180, 0);
+  }
+}
+
 /* ---- page loop ---------------------------------------------------------------- */
 
 STATIC UINTN mCountShown;
