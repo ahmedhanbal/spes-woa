@@ -4,7 +4,7 @@ You are taking over a hardware port. The human (Ahmed) gives you only this repo 
 Read this file fully, then `docs/spes/HANDOFF.md` (hardware facts, measured values, memory map) and `docs/spes/BUILD_SETUP.md`.
 
 ## 0. Hard rules
-1. **Never `git push`** to any remote. Commit locally on `main`; hand changes over as patches/zip. Ahmed was explicit.
+1. **Never `git push`**, except to `github.com/ahmedhanbal/spes-woa`, which Ahmed allowed on 2026-12-13 for the driver builds (no force push without asking; commit with his Gmail address). Commit locally on `main`; hand changes over as patches/zip. Ahmed was explicit.
 2. **RAM boot only:** `fastboot boot image.img`. Never `fastboot flash/erase`, never write partitions, never use the slot-switch / "AB-FIX" menu items (`AbSlot.c` writes GPT attributes on boot_a/boot_b). Backup first: `su -c sh spes_dump.sh --backup` on the phone.
 3. Do not invent hardware facts. Label everything [measured] / [derived] / [unknown]. If a value needs measuring, give Ahmed the exact command and wait for output.
 4. Don't re-share or commit raw dumps containing serial/CPUID (`sys/cmdline.txt`).
@@ -20,6 +20,8 @@ Done / working on hardware:
 Update 2026-12-13 (details and register values: HANDOFF.md section 11):
 - **Touch: works in the menu** (chip ID 0x54, confirmed by Ahmed on the phone). Cause was GPIO98 being an *egpio* pin. Same fix in `drivers/SpesTouch`, not built or run.
 - **Windows PE ARM64 22621 boots from the SD card to a command window** (reported by Ahmed, 2026-12-13), with the topaz-derived DSDT. Card image: `tools/winpe/mkcard.sh`. Builds 26100 and later cannot boot: the CPU is ARMv8.0 (no `atomics` in /proc/cpuinfo [measured]).
+- **Touch works in Windows PE** (SpesTouch v0.17, mouse mode; Ahmed typed on `osk.exe`, 2026-12-13). Windows PE lacks `mshidkmdf.inf`, which the inbox `hidvhf.inf` includes, so VHF devices do not install there; `mkcard.sh` adds it and `drivers/SpesVhf` is the fallback (not known which of the two took effect). Real touch mode (without `C:\touch.mouse`) is untested on spes.
+- **Windows test loop**: drivers are built by GitHub Actions on push (Ahmed allows pushing to `ahmedhanbal/spes-woa` only). Put the SpesTouch and SpesVhf artifacts in one folder, `DRIVERS=<folder> tools/winpe/mkcard.sh <ISO> boot.wim`, phone in OrangeFox, `tools/winpe/update_card.sh boot.wim <menu image>`. SpesTouch logs to ramoops; `tools/android/read_ramlog.sh` prints it from recovery or Android. `C:\toram.txt` is copied into that log.
 - **USB: controller is up in host mode.** The boost now follows the Type-C state (`TypecPoll()`), it is no longer forced on at boot. Not tested with a stick yet.
 - **You can test without Ahmed**: `SPES_AUTOTEST=1 uefi/build_spes_uefi.sh ...`, then `tools/android/uefi_selftest.sh <image> <log>` (fastboot boot, self-test, warm reset to Android, log read from ramoops over adb). Text menu item "Reboot to Android, keep log" does the same by hand; read it with `adb exec-out "su -c 'cat /sys/fs/pstore/console-ramoops-0'" | python tools/android/ramlog.py`.
 
