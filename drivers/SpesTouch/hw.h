@@ -15,6 +15,8 @@
 #define TLMM_PIN_PA(tile, pin) (TLMM_BASE + (tile) + (ULONGLONG)(pin) * TLMM_PIN_STRIDE)
 
 #define TLMM_CTL             0x0      /* pull[1:0] func[5:2] drv[8:6] oe[9] */
+#define TLMM_EGPIO_PRESENT   (1u << 11) /* "egpio" pin (GPIO98): not ours until EGPIO_ENABLE is set */
+#define TLMM_EGPIO_ENABLE    (1u << 12)
 #define TLMM_IO              0x4      /* in[0] out[1] */
 #define TLMM_PULL_NONE       0
 #define TLMM_PULL_DOWN       1
@@ -124,9 +126,10 @@
 #define TS_MAX_CONTACTS          10
 #define TS_DISPLAY_X             1080
 #define TS_DISPLAY_Y             2400
-/* FT5452 fw 0x36 reports 1.25x the panel resolution: raw 0..1349 x 0..2999 (corner taps, y saturates at 2999) */
-#define TS_RAW_MAX_X             1349
-#define TS_RAW_MAX_Y             2999
+/* spes FT5452 fw 0x17: raw = panel pixels (the Linux driver reports them unscaled with a 1080 x 2400 range).
+ * topaz fw 0x36 reported 1.25x, 1349 x 2999. */
+#define TS_RAW_MAX_X             1079
+#define TS_RAW_MAX_Y             2399
 
 #define FTS_REG_CHIP_ID          0xA3
 #define FTS_REG_CHIP_ID2         0x9F

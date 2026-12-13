@@ -41,6 +41,9 @@ VOID TlmmConfig(PTLMM_PIN P, ULONG Func, ULONG Pull, ULONG DriveMa, BOOLEAN Outp
     if (Output) {
         ctl |= (1u << 9);
     }
+    if (MmioRead32(&P->Regs, TLMM_CTL) & TLMM_EGPIO_PRESENT) {
+        ctl |= TLMM_EGPIO_PRESENT | TLMM_EGPIO_ENABLE;
+    }
     MmioWrite32(&P->Regs, TLMM_CTL, ctl);
 }
 
