@@ -928,6 +928,7 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
 #ifdef SPES_AUTOTEST
   /* unattended: log the hardware state into ramoops and go back to Android (tools/android/uefi_selftest.sh) */
   DiagGpio ("rtb");
+  DiagMdp ();
   MaxDump ("rtb");
   GeniSelect (SPES_SE1_BASE);
   MaxMcuReset ();

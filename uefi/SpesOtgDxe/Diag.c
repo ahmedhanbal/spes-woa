@@ -302,6 +302,28 @@ VOID DiagUsb(VOID)
   DumpHandles ("BlockIo", &gEfiBlockIoProtocolGuid);
 }
 
+/* which layer shows the boot picture, and the panel timing: SpesGpuW (drivers/SpesGpuW/disp.c) relies on both */
+VOID DiagMdp(VOID)
+{
+  STATIC CONST UINT32  Ctl[]  = { 0x2000, 0x2004, 0x2008, 0x200C, 0x2010, 0x2014, 0x2018, 0x2024, 0x2040, 0x20F0, 0x20F4 };
+  STATIC CONST struct { CONST CHAR8 *Name; UINT32 Base; } Pipe[] = { { "VIG0", 0x5000 }, { "DMA0", 0x25000 }, { "DMA1", 0x27000 } };
+  STATIC CONST UINT32  Intf[] = { 0x6B800, 0x6B804, 0x6B808, 0x6B80C, 0x6B810, 0x6B814, 0x6B818, 0x6B81C, 0x6B820, 0x6B83C };
+  CONST UINTN          Mdp = 0x05E00000UL;
+  UINTN                i, b;
+
+  for (i = 0; i < ARRAY_SIZE (Ctl); i++) {
+    LOG ("mdp+%05x=%08x\n", Ctl[i], MmioRead32 (Mdp + Ctl[i]));
+  }
+  for (i = 0; i < ARRAY_SIZE (Pipe); i++) {
+    b = Mdp + Pipe[i].Base;
+    LOG ("mdp %a size=%08x out=%08x addr0=%08x stride=%08x fmt=%08x unpack=%08x op=%08x\n", Pipe[i].Name, MmioRead32 (b),
+         MmioRead32 (b + 0x0C), MmioRead32 (b + 0x14), MmioRead32 (b + 0x24), MmioRead32 (b + 0x30), MmioRead32 (b + 0x34), MmioRead32 (b + 0x38));
+  }
+  for (i = 0; i < ARRAY_SIZE (Intf); i++) {
+    LOG ("mdp intf+%05x=%08x\n", Intf[i], MmioRead32 (Mdp + Intf[i]));
+  }
+}
+
 /* whole disks behind a USB device path */
 UINTN DiagUsbDisks(VOID)
 {

@@ -35,6 +35,7 @@ VOID       LogToCard (VOID);                  /* SpesOtgDxe.c: CardLogSave if th
 VOID       DiagWatchdogStart (UINTN Seconds);
 VOID       DiagGpio (CONST CHAR8 *When);
 VOID       DiagUsb (VOID);
+VOID       DiagMdp (VOID);
 UINTN      DiagUsbDisks (VOID);
 UINTN      DiagDisks (UINT32 *SdMb);
 UINT32     DiagUsbPorts (UINT32 *Port2);
