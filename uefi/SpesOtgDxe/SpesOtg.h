@@ -20,7 +20,25 @@ extern CONST SPES_SE  gSpesSe2;
 VOID       LogAdd (CONST CHAR8 *Fmt, ...);
 #define LOG(...)  LogAdd (__VA_ARGS__)
 
+/* MAX77729 Type-C: 1 = we are sink (PC / charger), 2 = source (OTG device), 0 = nothing, 0xFF = no answer */
+#define TYPEC_NONE    0
+#define TYPEC_SINK    1
+#define TYPEC_SOURCE  2
+UINT8      TypecPoll (VOID);
+CONST CHAR8 *TypecName (UINT8 Cc);
+
+/* Diag.c */
+VOID       RamLogAppend (CONST CHAR8 *Str, UINTN Len);
+VOID       RamLogReplicate (CONST CHAR8 *Log, UINTN Len);
+VOID       DiagWatchdogStart (UINTN Seconds);
+VOID       DiagGpio (CONST CHAR8 *When);
+VOID       DiagUsb (VOID);
+UINTN      DiagUsbDisks (VOID);
+VOID       DiagUsbPorts (VOID);
+VOID       TouchDiag (VOID);                /* WinRe.c */
+
 EFI_STATUS GeniOpen (CONST SPES_SE *Se);
+UINTN      GeniSelect (UINTN Base);
 EFI_STATUS I2cWrite (UINT8 Addr, CONST UINT8 *Buf, UINT32 Len, BOOLEAN Stop);
 EFI_STATUS I2cRead (UINT8 Addr, UINT8 *Buf, UINT32 Len);
 

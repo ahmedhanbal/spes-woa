@@ -8,6 +8,7 @@
 
 [Sources]
   SpesOtgDxe.c
+  Diag.c
   AbSlot.c
   AbSlot.h
   SpesOtg.h
@@ -36,6 +37,7 @@
   DxeServicesLib
   BmpSupportLib
   BootGraphicsLib
+  DevicePathLib
 
 [Protocols]
   gEfiGraphicsOutputProtocolGuid
@@ -43,6 +45,10 @@
   gEfiBlockIoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
   gEfiPartitionInfoProtocolGuid
+  gEfiPciIoProtocolGuid
+  gEfiUsb2HcProtocolGuid
+  gEfiUsbIoProtocolGuid
+  gEfiDevicePathProtocolGuid
 
 [Guids]
   gEfiFileInfoGuid

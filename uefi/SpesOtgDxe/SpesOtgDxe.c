@@ -29,15 +29,15 @@
 #define TAG "SpesOtg: "
 
 /*
- * Everything logged also goes into a buffer (RELEASE builds drop DEBUG output). It used to be
- * shown when USB 5V failed; that wait is gone, the buffer stays for a future log dump.
+ * Everything logged also goes into a buffer ("Show log" in the text menu; RELEASE builds drop DEBUG
+ * output) and into Android's ramoops (Diag.c), readable over adb after a warm reset.
  */
-STATIC CHAR16 mLog[4096];
+STATIC CHAR8  mLog[32768];
 STATIC UINTN  mLogLen;
 
 VOID LogAdd(CONST CHAR8 *Fmt, ...)
 {
-  CHAR8   a[256];
+  CHAR8   a[384];
   VA_LIST ap;
   UINTN   n;
 
@@ -45,8 +45,10 @@ VOID LogAdd(CONST CHAR8 *Fmt, ...)
   n = AsciiVSPrint (a, sizeof (a), Fmt, ap);
   VA_END (ap);
   DEBUG ((DEBUG_ERROR, TAG "%a", a));
-  if (mLogLen + n + 2 < ARRAY_SIZE (mLog)) {
-    mLogLen += UnicodeSPrintAsciiFormat (mLog + mLogLen, (ARRAY_SIZE (mLog) - mLogLen) * sizeof (CHAR16), "%a", a);
+  RamLogAppend (a, n);
+  if (mLogLen + n < sizeof (mLog)) {
+    CopyMem (mLog + mLogLen, a, n);
+    mLogLen += n;
   }
 }
 
@@ -119,7 +121,13 @@ STATIC UINTN mSeBase = SPES_SE1_BASE;
 #define MAX_CHG_DTLS01           0xB4   /* CHG_DTLS = bits 3:0, 0xB = watchdog expired */
 #define MAX_CHG_CNFG00           0xB7   /* MODE[3:0], WDTEN = bit 4 */
 #define MAX_CHG_CNFG02           0xB9   /* OTG_ILIM = bits 7:6, 3 = 1.5 A */
+#define MAX_USBC_ADDR            0x25   /* Type-C MCU (its own firmware runs the CC state machine) */
+#define MAX_USBC_CC_STATUS0      0x0A   /* CCPinStat 7:6, CCIStat 5:4, CCVcnStat 3, CCStat 2:0 */
+#define MAX_CC_NONE              0
+#define MAX_CC_SINK              1
+#define MAX_CC_SOURCE            2
 #define MAX_MODE_ALL_OFF         0x00
+#define MAX_MODE_BUCK_CHG        0x05   /* what Android runs on battery and on a charger */
 #define MAX_MODE_BOOST_OTG       0x0A   /* boost + OTG, buck off, WDTEN = 0 */
 #endif
 
@@ -317,6 +325,15 @@ STATIC EFI_STATUS GeniInit(VOID)
   return EFI_SUCCESS;
 }
 
+/* Point I2cRead/I2cWrite at an engine GeniOpen already set up; returns the previous base. */
+UINTN GeniSelect(UINTN Base)
+{
+  UINTN old = mSeBase;
+
+  mSeBase = Base;
+  return old;
+}
+
 /* Route I2cRead/I2cWrite to a serial engine: clocks on (XO DFS level) + FIFO-mode I2C setup. */
 EFI_STATUS GeniOpen(CONST SPES_SE *Se)
 {
@@ -328,6 +345,7 @@ EFI_STATUS GeniOpen(CONST SPES_SE *Se)
 CONST SPES_SE gSpesSe1 = { SPES_SE1_BASE, 0x1F274, 0x1F278, 11 };   /* charger / Type-C */
 CONST SPES_SE gSpesSe2 = { SPES_SE2_BASE, 0x1F3A4, 0x1F3A8, 12 };   /* FocalTech touch */
 
+#ifndef SPES_CHG_MAX77729
 STATIC VOID DumpRegs(UINT8 Addr, CONST CHAR8 *Name, CONST UINT8 *Regs, UINTN Count)
 {
   UINTN i;
@@ -340,6 +358,25 @@ STATIC VOID DumpRegs(UINT8 Addr, CONST CHAR8 *Name, CONST UINT8 *Regs, UINTN Cou
     LOG ("%a[%02x]=%02x (%r)\n", Name, Regs[i], v, s);
   }
 }
+#endif
+
+#ifndef SPES_CHG_MAX77729
+UINT8 TypecPoll(VOID)
+{
+  return 0xFF;
+}
+#endif
+
+CONST CHAR8 *TypecName(UINT8 Cc)
+{
+  switch (Cc) {
+    case 0:  return "EMPTY";
+    case 1:  return "PC OR CHARGER";
+    case 2:  return "OTG DEVICE";
+    case 0xFF: return "NO ANSWER";
+    default: return "OTHER";
+  }
+}
 
 #ifdef SPES_CHG_MAX77729
 /* Same order as the Linux driver: all off first (>= 1 ms), then OTG limit, then boost + OTG. WDTEN stays 0: nothing kicks it here. */
@@ -348,8 +385,11 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
   UINT8 v = 0;
   EFI_STATUS s;
 
+  if (!On) {
+    return RegWrite (MAX_CHG_ADDR, MAX_CHG_CNFG00, MAX_MODE_BUCK_CHG);
+  }
   s = RegWrite (MAX_CHG_ADDR, MAX_CHG_CNFG00, MAX_MODE_ALL_OFF);
-  if (EFI_ERROR (s) || !On) {
+  if (EFI_ERROR (s)) {
     return s;
   }
   MicroSecondDelay (2000);
@@ -361,6 +401,71 @@ STATIC EFI_STATUS MaxOtgSet(BOOLEAN On)
     return s;
   }
   return RegWrite (MAX_CHG_ADDR, MAX_CHG_CNFG00, MAX_MODE_BOOST_OTG);
+}
+
+/*
+ * Follow the Type-C state like the Linux driver (max77729_cc.c): the MCU reports SOURCE when an OTG
+ * adapter or hub is plugged in, only then the boost goes on; it goes off again on detach. With the boost
+ * always on the port shows VBUS before attach, so the MCU cannot detect a device properly, and the
+ * charger refuses boost while a PC powers VBUS. Call from the menu loops (shares the I2C helpers with
+ * the touch code, so never from a timer). Returns the CC state, 0xFF = MCU did not answer.
+ */
+STATIC UINT8 mCcLast = 0xFF;
+
+UINT8 TypecPoll(VOID)
+{
+  UINTN      old = GeniSelect (SPES_SE1_BASE);
+  UINT8      cc = 0, cn = 0;
+  EFI_STATUS s = RegRead (MAX_USBC_ADDR, MAX_USBC_CC_STATUS0, &cc);
+
+  if (EFI_ERROR (s)) {
+    GeniSelect (old);
+    return 0xFF;
+  }
+  cc &= 7;
+  if (cc != mCcLast) {
+    if (cc == MAX_CC_SOURCE) {
+      s = MaxOtgSet (TRUE);
+      MicroSecondDelay (20 * 1000);
+      RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &cn);
+      LOG ("typec: %u -> source, boost on: %r cnfg00=%02x\n", mCcLast, s, cn);
+    } else {
+      if (mCcLast == MAX_CC_SOURCE) {
+        s = MaxOtgSet (FALSE);
+      }
+      LOG ("typec: %u -> %u (%r)\n", mCcLast, cc, s);
+    }
+    mCcLast = cc;
+  }
+  GeniSelect (old);
+  return cc;
+}
+
+STATIC VOID MaxDump(CONST CHAR8 *When)
+{
+  UINT8      reg, u[0x12], c[14];
+  UINTN      old = GeniSelect (SPES_SE1_BASE);
+  EFI_STATUS s, t;
+
+  reg = 0x00;
+  s = I2cWrite (MAX_USBC_ADDR, &reg, 1, FALSE);
+  s = EFI_ERROR (s) ? s : I2cRead (MAX_USBC_ADDR, u, sizeof (u));
+  reg = 0xB0;
+  t = I2cWrite (MAX_CHG_ADDR, &reg, 1, FALSE);
+  t = EFI_ERROR (t) ? t : I2cRead (MAX_CHG_ADDR, c, sizeof (c));
+  GeniSelect (old);
+  if (!EFI_ERROR (s)) {
+    LOG ("%a usbc[00..]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x ccstat=%u\n", When,
+         u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[10] & 7);
+  } else {
+    LOG ("%a usbc: %r\n", When, s);
+  }
+  if (!EFI_ERROR (t)) {
+    LOG ("%a chg[b0..]=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", When,
+         c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13]);
+  } else {
+    LOG ("%a chg: %r\n", When, t);
+  }
 }
 #endif
 
@@ -411,7 +516,7 @@ STATIC VOID ShowLog(VOID)
   page = rows > 8 ? rows - 4 : 20;
   gST->ConOut->SetCursorPosition (gST->ConOut, 0, MENU_ROW_LOG);
   for (i = 0; i < mLogLen; i++) {
-    if (mLog[i] == L'\n') {
+    if (mLog[i] == '\n') {
       gST->ConOut->OutputString (gST->ConOut, L"\r\n");
       col = 0;
       line++;
@@ -477,10 +582,11 @@ STATIC VOID RetryOtg(VOID)
  * Android is started from the PC with `fastboot set_active a`.
  */
 /* first four = WINRE_* order, so a WinRE-page choice is a menu choice */
-enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_LOG, MENU_USB, MENU_COUNT, MENU_ANDROID = 100, MENU_TWRP };
+enum { MENU_WINDOWS, MENU_WINDOWS_NOGPU, MENU_FASTBOOT, MENU_POWEROFF, MENU_WINRE, MENU_LOG, MENU_USB, MENU_SAVELOG, MENU_COUNT, MENU_ANDROID = 100, MENU_TWRP };
 STATIC CONST CHAR8 *mMenu[MENU_COUNT] = { "Windows", "Windows (no GPU, safe display)", "Fastboot", "Power off",
                                           "Choose an option... (touch menu, WinRE look)",
-                                          "Show log", "USB: unplug PC, enable OTG now" };
+                                          "Show log", "USB: force the OTG boost on (unplug PC first)",
+                                          "Reboot to Android, keep log (adb: ramlog.py)" };
 
 /*
  * Layout: slot b boot_b = this UEFI (active by default), slot a = Android + TWRP in
@@ -514,6 +620,7 @@ STATIC VOID RebootWithReason(UINT8 Reason)
     pon->GetSpareReg (0, EFI_PM_PON_SOFT_SPARE, &after);
   }
   ConPrint ("  PON soft spare: %02x -> %02x (%r)\r\n", before, after, s);
+  RamLogReplicate (mLog, mLogLen);
   gBS->Stall (2 * 1000 * 1000);
   gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
 }
@@ -601,6 +708,11 @@ STATIC UINTN BootMenu(UINTN TimeoutSec)
   MenuDraw (sel, left);
   LOG ("slots: %r a=%016lx b=%016lx\n", mAbStatus, mAb.AttrA, mAb.AttrB);
   for (ticks = 0; touched || ticks < TimeoutSec * 10; ticks++) {
+    if ((ticks % 5) == 0) {
+      UINT8 cc = TypecPoll ();
+      gST->ConOut->SetCursorPosition (gST->ConOut, 0, MENU_ROW + 2 + MENU_COUNT + 3);
+      ConPrint ("  USB port: %a, %u USB disk(s)          \r\n", TypecName (cc), (UINT32)DiagUsbDisks ());
+    }
     if (KeyPressed (&key)) {
       touched = TRUE;
       if (key.ScanCode == SCAN_UP) {
@@ -636,6 +748,17 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
    */
   gBS->RestoreTPL (TPL_APPLICATION);
 
+#ifdef SPES_AUTOTEST
+  /* unattended: log the hardware state into ramoops and go back to Android (tools/android/uefi_selftest.sh) */
+  DiagGpio ("rtb");
+  MaxDump ("rtb");
+  DiagUsb ();
+  TouchDiag ();
+  LOG ("selftest: done, warm reset\n");
+  RamLogReplicate (mLog, mLogLen);
+  gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
+#endif
+
   mAbStatus = AbSlotRead (&mAb);
 #ifdef SPES_AB_FIX
   /* one-off repair: attributes say a, GUIDs are still on b -> put the attributes back on b */
@@ -649,9 +772,11 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
     }
   }
 #endif
+#ifndef SPES_CHG_MAX77729                             /* spes: this UEFI never writes the GPT */
   if (!EFI_ERROR (mAbStatus) && AB_ACTIVE (mAb.AttrB) && !AB_SUCCESS (mAb.AttrB)) {
     mAbStatus = AbSlotMarkBSuccessful (&mAb);        /* keep ABL from falling back to slot a */
   }
+#endif
 
   /*
    * Main menu = WinRE-look touch page with a 5 s countdown to Windows. Its back arrow (or missing
@@ -672,6 +797,16 @@ STATIC VOID EFIAPI OnReadyToBoot(IN EFI_EVENT Event, IN VOID *Context)
         textMenu = FALSE;
         continue;
       }
+    }
+    if (choice == MENU_SAVELOG) {
+      DiagUsb ();
+      MaxDump ("savelog");
+#ifdef SPES_CHG_MAX77729
+      GeniSelect (SPES_SE1_BASE);
+      MaxOtgSet (FALSE);                                /* no 5 V on VBUS across the reset */
+#endif
+      RamLogReplicate (mLog, mLogLen);
+      gRT->ResetSystem (EfiResetWarm, EFI_SUCCESS, 0, NULL);
     }
     if (choice == MENU_LOG || choice == MENU_USB) {
       if (choice == MENU_LOG) {
@@ -763,6 +898,10 @@ SpesOtgEntry (
   EFI_EVENT ev;
 
   EfiCreateEventReadyToBootEx (TPL_CALLBACK, OnReadyToBoot, NULL, &ev);
+#ifdef SPES_AUTOTEST
+  DiagWatchdogStart (90);
+  DiagGpio ("entry");
+#endif
 
   LOG ("start, gpio4 ctl=%08x gpio5 ctl=%08x usb_sw(gpio66) ctl=%08x io=%08x\n",
           MmioRead32 (TLMM_PIN (TLMM_WEST, QUP1_I2C_SDA)), MmioRead32 (TLMM_PIN (TLMM_WEST, QUP1_I2C_SCL)),
@@ -781,18 +920,9 @@ SpesOtgEntry (
 
 #ifdef SPES_CHG_MAX77729
   {
-    STATIC CONST UINT8 MaxRegs[] = { 0xB0, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xBB };
-    DumpRegs (MAX_CHG_ADDR, "max77729", MaxRegs, ARRAY_SIZE (MaxRegs));
-    s = MaxOtgSet (TRUE);
-    LOG ("max77729 otg enable: %r\n", s);
-    MicroSecondDelay (100 * 1000);
-    RegRead (MAX_CHG_ADDR, MAX_CHG_CNFG00, &r03);
-    RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS00, &r07);
-    RegRead (MAX_CHG_ADDR, MAX_CHG_INT_OK, &r0b);
-    RegRead (MAX_CHG_ADDR, MAX_CHG_DTLS01, &r0c);
-    LOG ("after: cnfg00=%02x (want 0a) dtls00=%02x (chgin_dtls=%u) int_ok=%02x dtls01=%02x\n",
-            r03, r07, (r07 >> 5) & 3, r0b, r0c);
-    (VOID)BqRegs; (VOID)TcRegs;
+    MaxDump ("entry");
+    TypecPoll ();
+    (VOID)BqRegs; (VOID)TcRegs; (VOID)r03; (VOID)r07; (VOID)r0b; (VOID)r0c;
     return EFI_SUCCESS;
   }
 #else

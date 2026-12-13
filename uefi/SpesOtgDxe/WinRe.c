@@ -257,9 +257,26 @@ STATIC UINTN HitTest(UINTN X, UINTN Y)
 #define TS_IRQ               80    /* WEST, active low */
 #define TS_RESET             86    /* WEST, active low */
 #define TS_AVDD              98    /* SOUTH, output high */
+#define TS_CHIP_ID           0x54
 #define TS_RAW_X             1080  /* spes display coords 1080x2400 */
 #define TS_RAW_Y             2400
 #define TS_DATA_LEN          (3 + 6 * 10)
+
+/*
+ * "egpio" pins (bit 11 set, e.g. GPIO98 = touch AVDD on spes) belong to another subsystem until bit 12 is
+ * set; without it our output is never driven and the chip stays unpowered (I2C NACK). Same as
+ * msm_pinmux_set_mux() in the Linux driver.
+ */
+#define TLMM_EGPIO_PRESENT   (1u << 11)
+#define TLMM_EGPIO_ENABLE    (1u << 12)
+
+STATIC VOID TsPinCtl(UINTN Pin, UINT32 Ctl)
+{
+  if (MmioRead32 (Pin) & TLMM_EGPIO_PRESENT) {
+    Ctl |= TLMM_EGPIO_PRESENT | TLMM_EGPIO_ENABLE;
+  }
+  MmioWrite32 (Pin, Ctl);
+}
 
 STATIC EFI_STATUS TsReg(UINT8 Reg, UINT8 *Buf, UINT32 Len)
 {
@@ -272,21 +289,22 @@ STATIC VOID TouchInit(VOID)
 {
   EFI_STATUS s;
   UINT8 id = 0;
+  UINTN i = 0;
 
   /* 1. I2C SDA=6, SCL=7 on WEST (func 1 = qup2). Use internal pull-up (3) in case VCC_I2C is off */
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 3, 2, FALSE));
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 3, 2, FALSE));
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 3, 2, FALSE));
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 3, 2, FALSE));
 
   /* 2. IRQ pin 80 on WEST (input with pull-up) */
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_IRQ), TLMM_CTL (0, 3, 8, FALSE));
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_IRQ), TLMM_CTL (0, 3, 8, FALSE));
 
   /* 3. Pull RESET LOW first (active low, GPIO 86 on WEST) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 0);
-  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET), TLMM_CTL (0, 3, 8, TRUE));
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_RESET), TLMM_CTL (0, 3, 8, TRUE));
 
   /* 4. Drive AVDD HIGH (power supply, GPIO 98 on SOUTH) */
   MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD) + 4, 2);
-  MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
+  TsPinCtl (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
 
   /* 5. Hold reset low 30 ms while AVDD settles */
   gBS->Stall (30 * 1000);
@@ -294,27 +312,83 @@ STATIC VOID TouchInit(VOID)
   /* 6. Release RESET (drive HIGH) */
   MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 2);
 
-  /* 7. Wait 300 ms for FocalTech internal MCU firmware boot */
-  gBS->Stall (300 * 1000);
-
-  /* 8. Open GENI I2C engine on SE2 */
+  /* 7. Open GENI I2C engine on SE2 */
   s = GeniOpen (&gSpesSe2);
   mDbgFwRev = MmioRead32 (SPES_SE2_BASE + 0x68);
 
+  /* 8. NACK for ~20 ms after reset, then 0xEF while the firmware starts, then 0x54 (FT5452) [measured] */
   if (!EFI_ERROR (s)) {
-    s = TsReg (0xA3, &id, 1);
-    if (EFI_ERROR (s)) {
-      /* Retry once after 50ms */
-      gBS->Stall (50 * 1000);
+    for (i = 0; i < 100; i++) {
       s = TsReg (0xA3, &id, 1);
+      if (!EFI_ERROR (s) && id == TS_CHIP_ID) {
+        break;
+      }
+      gBS->Stall (10 * 1000);
     }
   }
 
   mDbgStatus = (UINT32)s;
   mDbgChipId = id;
-  mTouch = (!EFI_ERROR (s) && id != 0);
-  LOG ("winre: touch %r chip_id=%02x fw_rev=%08x\n", s, id, mDbgFwRev);
+  mTouch = (!EFI_ERROR (s) && id == TS_CHIP_ID);
+  LOG ("winre: touch %r chip_id=%02x after %u polls, fw_rev=%08x\n", s, id, (UINT32)i, mDbgFwRev);
 }
+
+#ifdef SPES_AUTOTEST
+STATIC VOID TouchTry(CONST CHAR8 *What)
+{
+  UINT8      a = 0, b = 0, fw = 0;
+  EFI_STATUS s = TsReg (0xA3, &a, 1), t = TsReg (0x9F, &b, 1);
+
+  TsReg (0xA6, &fw, 1);
+  LOG ("touch %a: a3=%02x (%r) 9f=%02x (%r) fw=%02x\n", What, a, s, b, t, fw);
+}
+
+/* self-test: is the chip alive as ABL left it, and what changes it? */
+VOID TouchDiag(VOID)
+{
+  UINTN  i;
+  UINT8  id = 0;
+  EFI_STATUS s;
+
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_SDA), TLMM_CTL (1, 0, 2, FALSE));
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_SCL), TLMM_CTL (1, 0, 2, FALSE));
+  gBS->Stall (1000);
+  LOG ("touch: bus idle sda=%x scl=%x (no bias)\n", MmioRead32 (TLMM_PIN (TLMM_WEST, TS_SDA) + 4) & 1,
+       MmioRead32 (TLMM_PIN (TLMM_WEST, TS_SCL) + 4) & 1);
+  LOG ("touch: GeniOpen %r\n", GeniOpen (&gSpesSe2));
+  TouchTry ("as left by ABL");
+
+  MmioWrite32 (TLMM_PIN (TLMM_SOUTH, TS_AVDD) + 4, 2);
+  TsPinCtl (TLMM_PIN (TLMM_SOUTH, TS_AVDD), TLMM_CTL (0, 3, 8, TRUE));
+  gBS->Stall (20 * 1000);
+  TouchTry ("avdd on");
+
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 0);
+  TsPinCtl (TLMM_PIN (TLMM_WEST, TS_RESET), TLMM_CTL (0, 3, 8, TRUE));
+  gBS->Stall (10 * 1000);
+  DiagGpio ("in reset");
+  MmioWrite32 (TLMM_PIN (TLMM_WEST, TS_RESET) + 4, 2);
+  for (i = 0; i < 60; i++) {
+    s = TsReg (0xA3, &id, 1);
+    if (!EFI_ERROR (s) && id != 0) {
+      break;
+    }
+    gBS->Stall (10 * 1000);
+  }
+  LOG ("touch: after reset %u polls, id=%02x (%r)\n", (UINT32)i, id, s);
+  TouchTry ("after reset");
+  DiagGpio ("after reset");
+  TouchInit ();                                         /* the real init path, then a few live polls */
+  if (mTouch) {
+    UINT8 b[TS_DATA_LEN];
+    for (i = 0; i < 3; i++) {
+      s = TsReg (0x00, b, sizeof (b));
+      LOG ("touch poll: %r points=%u first=%02x %02x %02x %02x\n", s, b[2] & 0x0F, b[3], b[4], b[5], b[6]);
+      gBS->Stall (20 * 1000);
+    }
+  }
+}
+#endif
 
 /* TRUE + panel coordinates while a finger is down */
 STATIC BOOLEAN TouchPoll(UINTN *X, UINTN *Y)
@@ -334,6 +408,33 @@ STATIC BOOLEAN TouchPoll(UINTN *X, UINTN *Y)
   *X = MIN (x * mGop->Mode->Info->HorizontalResolution / TS_RAW_X, mGop->Mode->Info->HorizontalResolution - 1);
   *Y = MIN (y * mGop->Mode->Info->VerticalResolution / TS_RAW_Y, mGop->Mode->Info->VerticalResolution - 1);
   return TRUE;
+}
+
+/*
+ * Type-C state under the touch line; redrawn only when it changes. FALSE = hold the countdown: a PC is
+ * attached (its cable still has to be swapped for the OTG adapter) or a USB device is not a disk yet.
+ */
+STATIC BOOLEAN DrawUsb(BOOLEAN Force)
+{
+  STATIC UINT8  lastCc;
+  STATIC UINTN  lastDisks;
+  BOOLEAN ready;
+  UINT8  cc = TypecPoll ();
+  UINTN  disks = DiagUsbDisks ();
+  CHAR8  buf[64];
+
+  ready = !(cc == TYPEC_SINK || (cc == TYPEC_SOURCE && disks == 0));
+  DiagUsbPorts ();
+  if (!Force && cc == lastCc && disks == lastDisks) {
+    return ready;
+  }
+  LOG ("usb: cc=%u disks=%u\n", cc, (UINT32)disks);
+  lastCc = cc;
+  lastDisks = disks;
+  AsciiSPrint (buf, sizeof (buf), "USB: %a - DISKS: %u", TypecName (cc), (UINT32)disks);
+  Fill (0, 140, mGop->Mode->Info->HorizontalResolution, 24, 0);
+  DrawStr (MARGIN_X, 140, buf, 3, 180, 180, 180);
+  return ready;
 }
 
 /* ---- page loop ---------------------------------------------------------------- */
@@ -359,8 +460,8 @@ STATIC VOID DrawCountdown(UINTN N)
 UINTN WinReMenu(UINTN TimeoutSec)
 {
   EFI_INPUT_KEY key;
-  UINTN focus = 0, pressed = MAX_UINTN, x = 0, y = 0, hit, result;
-  BOOLEAN down, counting = (TimeoutSec != 0);
+  UINTN focus = 0, pressed = MAX_UINTN, x = 0, y = 0, hit, result, loops = 0;
+  BOOLEAN down, ready, counting = (TimeoutSec != 0);
   UINT64 start;
 
   if (EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mGop)) ||
@@ -369,6 +470,7 @@ UINTN WinReMenu(UINTN TimeoutSec)
   }
   TouchInit ();
   DrawPage (focus);
+  ready = DrawUsb (TRUE);
   mCountShown = 0;
   start = GetTimeInNanoSecond (GetPerformanceCounter ());
   while (gST->ConIn != NULL && !EFI_ERROR (gST->ConIn->ReadKeyStroke (gST->ConIn, &key))) {
@@ -376,6 +478,12 @@ UINTN WinReMenu(UINTN TimeoutSec)
   }
 
   for (;;) {
+    if ((++loops % 32) == 0) {                           /* about twice a second */
+      ready = DrawUsb (FALSE);
+    }
+    if (!ready) {
+      start = GetTimeInNanoSecond (GetPerformanceCounter ());
+    }
     if (counting) {
       UINT64 ms = (GetTimeInNanoSecond (GetPerformanceCounter ()) - start) / 1000000;
       if (ms >= TimeoutSec * 1000) {

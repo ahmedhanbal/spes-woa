@@ -1,0 +1,248 @@
+/*
+ * Diagnostics for the spes UEFI: log mirror in Android's ramoops and a register dump.
+ *
+ * Every LOG() line is also appended to the ramoops "console" zone, in the format fs/pstore/ram_core.c
+ * expects, so after a warm reset Android shows it as /sys/fs/pstore/console-ramoops-0 (or
+ * /proc/last_kmsg). Addresses from the spes DT [measured]: ramoops@5D000000 size 0x400000,
+ * record-size 0x80000, console-size 0x100000, pmsg-size 0x200000, no ftrace, no ECC. The dump zone
+ * comes first (size - console - pmsg = 0x100000), then console, then pmsg.
+ */
+#include <Uefi.h>
+#include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
+#include <Library/IoLib.h>
+#include <Library/TimerLib.h>
+#include <Library/CacheMaintenanceLib.h>
+#include <Library/DevicePathLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
+#include <Library/UefiLib.h>
+#include <Protocol/BlockIo.h>
+#include <Protocol/DevicePath.h>
+#include <Protocol/PciIo.h>
+#include <Protocol/Usb2HostController.h>
+#include <Protocol/UsbIo.h>
+#include "SpesOtg.h"
+
+#define RAMOOPS_CONSOLE       0x5D100000UL
+#define RAMOOPS_CONSOLE_SIZE  0x00100000UL
+#define PERSISTENT_RAM_SIG    0x43474244U          /* "DBGC" */
+
+typedef struct {
+  UINT32  Sig;
+  UINT32  Start;                                   /* next write offset */
+  UINT32  Size;                                    /* bytes valid */
+  UINT8   Data[];
+} PERSISTENT_RAM_BUFFER;
+
+STATIC BOOLEAN  mRamReady;
+
+VOID RamLogAppend(CONST CHAR8 *Str, UINTN Len)
+{
+  PERSISTENT_RAM_BUFFER  *b = (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE;
+
+  if (!mRamReady) {
+    b->Sig   = PERSISTENT_RAM_SIG;
+    b->Start = 0;
+    b->Size  = 0;
+    mRamReady = TRUE;
+  }
+  if (b->Size + Len > RAMOOPS_CONSOLE_SIZE - sizeof (*b)) {
+    return;                                        /* full: keep the start of the log */
+  }
+  CopyMem (b->Data + b->Size, Str, Len);
+  WriteBackDataCacheRange (b->Data + b->Size, Len);
+  b->Size += (UINT32)Len;
+  b->Start = b->Size;
+  WriteBackDataCacheRange (b, sizeof (*b));
+}
+
+/*
+ * DRAM is not refreshed during the reset and some bits decay. Before a planned reset, fill the zone with
+ * copies; tools/android/ramlog.py takes a bitwise majority vote.
+ */
+#define LOG_COPIES       16
+#define LOG_COPY_STRIDE  0x8000
+
+VOID RamLogReplicate(CONST CHAR8 *Log, UINTN Len)
+{
+  PERSISTENT_RAM_BUFFER  *b = (PERSISTENT_RAM_BUFFER *)RAMOOPS_CONSOLE;
+  UINTN                  i;
+
+  ZeroMem (b->Data, LOG_COPIES * LOG_COPY_STRIDE);
+  for (i = 0; i < LOG_COPIES; i++) {
+    CopyMem (b->Data + i * LOG_COPY_STRIDE, Log, MIN (Len, LOG_COPY_STRIDE));
+  }
+  b->Sig   = PERSISTENT_RAM_SIG;
+  b->Size  = LOG_COPIES * LOG_COPY_STRIDE;
+  b->Start = b->Size;
+  WriteBackDataCacheRange (b, sizeof (*b) + LOG_COPIES * LOG_COPY_STRIDE);
+}
+
+/* ---- self-test watchdog -------------------------------------------------------- */
+
+#define APSS_WDT        0x0F017000UL               /* qcom,msm-watchdog, 32765 Hz */
+#define WDT_RST         0x04
+#define WDT_EN          0x08
+#define WDT_BARK_TIME   0x10
+#define WDT_BITE_TIME   0x14
+#define WDT_HZ          32765U
+
+STATIC UINTN  mPetsLeft;
+
+STATIC VOID EFIAPI WdtPet(IN EFI_EVENT Event, IN VOID *Context)
+{
+  if (mPetsLeft > 0) {
+    mPetsLeft--;
+    MmioWrite32 (APSS_WDT + WDT_RST, 1);
+  }
+}
+
+/* Reset the SoC if the self-test hangs: 25 s without a pet, at most Seconds in total */
+VOID DiagWatchdogStart(UINTN Seconds)
+{
+  EFI_EVENT  ev;
+
+  mPetsLeft = Seconds / 5;
+  MmioWrite32 (APSS_WDT + WDT_EN, 0);
+  MmioWrite32 (APSS_WDT + WDT_BARK_TIME, 24 * WDT_HZ);
+  MmioWrite32 (APSS_WDT + WDT_BITE_TIME, 25 * WDT_HZ);
+  MmioWrite32 (APSS_WDT + WDT_RST, 1);
+  MmioWrite32 (APSS_WDT + WDT_EN, 1);
+  LOG ("wdt: en=%x bark=%x bite=%x\n", MmioRead32 (APSS_WDT + WDT_EN),
+       MmioRead32 (APSS_WDT + WDT_BARK_TIME), MmioRead32 (APSS_WDT + WDT_BITE_TIME));
+  if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, WdtPet, NULL, &ev))) {
+    gBS->SetTimer (ev, TimerPeriodic, EFI_TIMER_PERIOD_SECONDS (5));
+  }
+}
+
+/* ---- dumps --------------------------------------------------------------------- */
+
+#define GCC             0x01400000UL
+#define DWC3            0x04E00000UL
+#define QSCRATCH        (DWC3 + 0xF8800)
+#define HSPHY           0x01613000UL
+
+STATIC VOID DumpMmio(CONST CHAR8 *Name, UINTN Base, CONST UINT32 *Off, UINTN Count)
+{
+  UINTN  i;
+
+  for (i = 0; i < Count; i++) {
+    LOG ("%a+%05x=%08x\n", Name, Off[i], MmioRead32 (Base + Off[i]));
+  }
+}
+
+VOID DiagGpio(CONST CHAR8 *When)
+{
+  STATIC CONST struct { UINT16 Pin; UINT32 Tile; } Pins[] = {
+    { 4, 0x100000 }, { 5, 0x100000 }, { 6, 0x100000 }, { 7, 0x100000 }, { 66, 0x100000 },
+    { 80, 0x100000 }, { 86, 0x100000 }, { 98, 0x500000 }, { 105, 0x500000 }
+  };
+  UINTN  i, a;
+
+  for (i = 0; i < ARRAY_SIZE (Pins); i++) {
+    a = 0x00400000UL + Pins[i].Tile + Pins[i].Pin * 0x1000UL;
+    LOG ("%a gpio%u ctl=%08x io=%x\n", When, Pins[i].Pin, MmioRead32 (a), MmioRead32 (a + 4));
+  }
+}
+
+STATIC BOOLEAN UsbCoreOn(VOID)
+{
+  /* a read with the GDSC or a clock off hangs the bus */
+  return (MmioRead32 (GCC + 0x1A004) & BIT31) != 0 && (MmioRead32 (GCC + 0x1A010) & BIT31) == 0 &&
+         (MmioRead32 (GCC + 0x1A084) & BIT31) == 0;
+}
+
+/* log the XHCI root ports whenever they change (PORTSC: 1 = connected, 2 = enabled, speed in bits 13:10) */
+VOID DiagUsbPorts(VOID)
+{
+  STATIC UINT32  last[2];
+  UINT32         p0, p1;
+
+  if (!UsbCoreOn ()) {
+    return;
+  }
+  p0 = MmioRead32 (DWC3 + 0x420);
+  p1 = MmioRead32 (DWC3 + 0x430);
+  if (p0 != last[0] || p1 != last[1]) {
+    LOG ("usb ports: %08x %08x usbcmd=%x usbsts=%x gctl=%08x\n", p0, p1, MmioRead32 (DWC3 + 0x20),
+         MmioRead32 (DWC3 + 0x24), MmioRead32 (DWC3 + 0xC110));
+    last[0] = p0;
+    last[1] = p1;
+  }
+}
+
+STATIC VOID DumpHandles(CONST CHAR8 *Name, EFI_GUID *Guid)
+{
+  EFI_HANDLE  *h = NULL;
+  UINTN       n = 0, i;
+  CHAR16      *t;
+
+  gBS->LocateHandleBuffer (ByProtocol, Guid, NULL, &n, &h);
+  LOG ("%a: %u handles\n", Name, (UINT32)n);
+  for (i = 0; i < n && i < 48; i++) {
+    t = ConvertDevicePathToText (DevicePathFromHandle (h[i]), TRUE, TRUE);
+    LOG ("  %s\n", t != NULL ? t : L"(no path)");
+    if (t != NULL) {
+      FreePool (t);
+    }
+  }
+  if (h != NULL) {
+    FreePool (h);
+  }
+}
+
+VOID DiagUsb(VOID)
+{
+  STATIC CONST UINT32  Gcc[] = { 0x1A004, 0x1A010, 0x1A014, 0x1A018, 0x1A054, 0x1A058, 0x1A080, 0x1A084, 0x1D008, 0x9F000 };
+  STATIC CONST UINT32  Core[] = {
+    0x0000, 0x0004, 0x0020, 0x0024, 0x0038, 0x0058,       /* CAPLENGTH HCSPARAMS1 USBCMD USBSTS CRCR CONFIG */
+    0x0420, 0x0430,                                       /* PORTSC 1, 2 */
+    0xC100, 0xC110, 0xC118, 0xC120, 0xC12C, 0xC200, 0xC2C0, 0xC700, 0xC704, 0xC70C
+  };                                                      /* GSBUSCFG0 GCTL GSTS GSNPSID GUCTL GUSB2PHYCFG GUSB3PIPECTL DCFG DCTL DSTS */
+  STATIC CONST UINT32  Qs[] = { 0x08, 0x10, 0x28, 0x30, 0x58 };
+  STATIC CONST UINT32  Phy[] = { 0x3C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x6C, 0x70, 0x74, 0x94, 0xA0 };
+
+  DumpMmio ("gcc", GCC, Gcc, ARRAY_SIZE (Gcc));
+  if (!UsbCoreOn ()) {
+    LOG ("usb: core is off\n");
+  } else {
+    DumpMmio ("dwc3", DWC3, Core, ARRAY_SIZE (Core));
+    DumpMmio ("qscr", QSCRATCH, Qs, ARRAY_SIZE (Qs));
+  }
+  if ((MmioRead32 (GCC + 0x1D008) & BIT31) == 0) {
+    DumpMmio ("hsphy", HSPHY, Phy, ARRAY_SIZE (Phy));
+  }
+  DumpHandles ("PciIo", &gEfiPciIoProtocolGuid);
+  DumpHandles ("Usb2Hc", &gEfiUsb2HcProtocolGuid);
+  DumpHandles ("UsbIo", &gEfiUsbIoProtocolGuid);
+  DumpHandles ("BlockIo", &gEfiBlockIoProtocolGuid);
+}
+
+/* whole disks behind a USB device path */
+UINTN DiagUsbDisks(VOID)
+{
+  EFI_HANDLE                *h = NULL;
+  EFI_BLOCK_IO_PROTOCOL     *bio;
+  EFI_DEVICE_PATH_PROTOCOL  *dp;
+  UINTN                     n = 0, i, disks = 0;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &n, &h))) {
+    return 0;
+  }
+  for (i = 0; i < n; i++) {
+    if (EFI_ERROR (gBS->HandleProtocol (h[i], &gEfiBlockIoProtocolGuid, (VOID **)&bio)) ||
+        bio->Media->LogicalPartition || !bio->Media->MediaPresent) {
+      continue;
+    }
+    for (dp = DevicePathFromHandle (h[i]); dp != NULL && !IsDevicePathEnd (dp); dp = NextDevicePathNode (dp)) {
+      if (DevicePathType (dp) == MESSAGING_DEVICE_PATH && DevicePathSubType (dp) == MSG_USB_DP) {
+        disks++;
+        break;
+      }
+    }
+  }
+  FreePool (h);
+  return disks;
+}

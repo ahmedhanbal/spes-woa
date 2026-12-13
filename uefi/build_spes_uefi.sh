@@ -19,8 +19,14 @@ apply "$HERE/patches/mu-fat-fixes.patch" Mu_Basecore        # FAT: reject oversi
 apply "$HERE/patches/mu-spesotg.diff" .                    # SpesOtgDxe in dsc + DXE.inc
 apply "$HERE/patches/mu-spes-xhci.diff" .                     # XhciPciEmulationDxe + XhciDxe in DXE.inc/APRIORI.inc
 
+# mu_nasm (x86 assembler) is never used for AARCH64, and fetching it needs NuGet under Mono, which has no CA
+# store on current Ubuntu (CERTIFICATE_VERIFY_FAILED). Take it out of the build scope.
+sed -i 's/"scope": "edk2-build"/"scope": "unused-aarch64"/' Mu_Basecore/BaseTools/Bin/nasm_ext_dep.yaml
+
 mkdir -p Platforms/Xiaomi/spesPkg/Drivers/SpesOtgDxe
 cp "$HERE"/SpesOtgDxe/*.{c,h,inf} Platforms/Xiaomi/spesPkg/Drivers/SpesOtgDxe/
+# SPES_AUTOTEST=1: unattended self-test image, logs to ramoops and warm-resets to Android (tools/android/uefi_selftest.sh)
+[ -z "$SPES_AUTOTEST" ] || sed -i 's/-DSPES_CHG_MAX77729/& -DSPES_AUTOTEST/' Platforms/Xiaomi/spesPkg/Drivers/SpesOtgDxe/SpesOtgDxe.inf
 # upstream boot picture + full-screen text mode (SpesBootGraphicsLib)
 mkdir -p Platforms/Xiaomi/spesPkg/Library/SpesBootGraphicsLib
 rm -f Platforms/Xiaomi/spesPkg/Library/SpesBootGraphicsLib/*.bmp
