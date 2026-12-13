@@ -122,6 +122,10 @@ Phone state: kernel `4.19.325-hanbal-gforce-suNextNF`, `ro.build.version.increme
 - **[measured]** With bit 12 set: NACK for about 20 ms after reset, then ID `0xEF` (firmware starting), then `0x54` after about 140 ms. SDA/SCL idle high without our pull-ups, so L9 (1.8 V) is on under UEFI.
 - **[derived]** spes touch raw coordinates are panel pixels (1080x2400); topaz's 1.25x scale does not apply.
 - **[measured]** USB in UEFI at ReadyToBoot: GDSC and clocks on, GCTL=`0x00101004` (PRTCAP = host), USBCMD=1, PORTSC1/2=`0x2A0` (powered, RxDetect), one XHCI controller bound. No device has been enumerated yet.
+- **[measured]** Linux closes the MAX77729 D+/D- switch for an OTG device with MCU opcode 0x06 data 0x09 (`com_to_usb_ap()`, seen in the phone's dmesg). The UEFI now does the same (`MaxUsbSwitch()`). With the older image Ahmed saw `DISKS: 0` for a stick that works in Android. The new image is not tested with a stick yet.
+- **[measured]** ABL leaves the charger config locked: `0xBD`=0x61 under UEFI (CHGPROT bits 3:2 = 0), 0x6C in Android. `MaxOtgSet()` unlocks it before writing the OTG current limit.
+- **[measured]** The reset after the self-test is a PMIC hard reset (PS_HOLD, cold boot), so DRAM bits decay and the ramoops log is sometimes lost completely: 3 runs read back, the next 4 did not, also with the image that had worked. Cause not proven (an SD card was inserted around then).
+- **[measured]** An SD card in the phone is `mmc0`, SDHC2 `0x4784000`, card detect GPIO88. The UEFI ships `SdccDxe`; whether it binds the card is unknown.
 - **[derived]** GPIO66 is not a USB switch on spes: the DT uses it for the cameras. Do not drive it.
 - **[measured]** ramoops: `0x5D000000` size 0x400000, record 0x80000, console 0x100000, pmsg 0x200000, no ftrace, no ECC. Console zone = `0x5D100000`.
 - `github.com/ahmedhanbal/kernel_xiaomi_sm6225_spes` returns 404 now; `github.com/ahmedhanbal/misdm680-spes` (branch `spes-r-oss`) has the same drivers.
