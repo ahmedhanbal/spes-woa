@@ -11,23 +11,24 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 
 - [x] Back gesture: swipe in from the left edge (Edge, Explorer, Store, Settings)
 - [x] Two-finger tap = right click (context menu)
-- [x] Power button locks Windows (like Win+L)
+- [x] Power button locks Windows (like Win+L, intended)
 - [x] 0 % brightness stays readable
 
 ## Next
 
 - [x] Microphone (main one)
-- [x] Headphone jack: output, then plug detection
-- [ ] Second microphone, for less background noise
+- [x] Headphone jack: output, inline mic, plug detection
+- [ ] Second microphone (`AMIC3`), for less background noise
 - [ ] GPU above 600 MHz: 785, 1025, 1114 MHz, one step at a time, with a stability test each
 - [ ] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
-- [ ] Screen off with the power button, if the GPU driver survives it
+- [ ] Sleep / display-off: screen off on idle or sleep (currently power button locks Windows, which is intended; monitor-off/standby needs GPU driver to survive display power-down)
 
 ## Later, hard
 
 - [ ] Bluetooth (unknown, topaz does not have it either)
 - [ ] Mobile data (needs the IPA data path; the cellular radio has to stay off until then)
-- [ ] Standby
+- [ ] Full sleep / Modern Standby (S0ix)
+- [ ] Fingerprint sensor (`fpc1020`, `androidboot.fpsensor=fpc`, SPI + TrustZone)
 - [ ] Sensors: rotation, proximity, light
 - [ ] Camera (very hard, may never work)
 
