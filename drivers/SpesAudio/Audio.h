@@ -70,6 +70,9 @@ VOID           GlinkSummary(VOID);
 VOID           QrtrInit(VOID);
 VOID           QrtrPoll(VOID);
 VOID           QrtrSummary(VOID);
+BOOLEAN        QrtrIsUp(VOID);
+VOID           QrtrSendData(UINT32 SrcPort, UINT32 DstNode, UINT32 DstPort, CONST VOID *Data, UINT32 Len);
+UINT32         QrtrCopyServices(VOID *OutBuf, UINT32 MaxEntries);
 
 /* Apr.c: APR (the packet router of the Elite audio firmware) on apr_audio_svc. Names kept from Gpr.c of topaz (AudioReach). */
 VOID           GprInit(VOID);
@@ -82,6 +85,7 @@ VOID           GprSendRaw(CONST VOID *Pkt, UINT32 Len);
 /* Lab.c: user-mode lab interface (taudio_ioctl.h) */
 VOID           LabInit(VOID);
 VOID           LabGprRx(CONST UINT8 *Data, UINT32 Len);
+VOID           LabQrtrRx(UINT32 SrcNode, UINT32 SrcPort, UINT32 DstPort, CONST UINT8 *Data, UINT32 Len);
 VOID           LabPoll(VOID);
 NTSTATUS       LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT32 *Info);
 

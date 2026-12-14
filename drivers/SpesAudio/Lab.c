@@ -14,13 +14,18 @@
 
 #define RX_SLOTS 64
 #define TX_SLOTS 16
+#define QRTR_RX_SLOTS 32
+#define QRTR_TX_SLOTS 8
 #define BUF_MAX  8
 
 typedef struct { UINT32 Len; UINT8 Data[TAUDIO_GPR_MAX]; } SLOT;
+typedef struct { TAUDIO_QRTR_HDR Hdr; UINT8 Data[TAUDIO_QRTR_MAX]; } QSLOT;
 
 STATIC KSPIN_LOCK mLock;
 STATIC SLOT     *mRx, *mTx;                  /* rings, nonpaged pool */
+STATIC QSLOT    *mQRx, *mQTx;
 STATIC UINT32    mRxHead, mRxTail, mTxHead, mTxTail, mRxDropped;
+STATIC UINT32    mQRxHead, mQRxTail, mQTxHead, mQTxTail;
 STATIC struct { UINT8 *Va; UINT64 Pa; UINT32 Size; } mBuf[BUF_MAX];
 STATIC BOOLEAN   mInit;
 
@@ -30,9 +35,11 @@ VOID LabInit(VOID)
     return;
   }
   KeInitializeSpinLock (&mLock);
-  mRx = AllocateZeroPool (sizeof (SLOT) * RX_SLOTS);
-  mTx = AllocateZeroPool (sizeof (SLOT) * TX_SLOTS);
-  mInit = (mRx != NULL && mTx != NULL);
+  mRx  = AllocateZeroPool (sizeof (SLOT) * RX_SLOTS);
+  mTx  = AllocateZeroPool (sizeof (SLOT) * TX_SLOTS);
+  mQRx = AllocateZeroPool (sizeof (QSLOT) * QRTR_RX_SLOTS);
+  mQTx = AllocateZeroPool (sizeof (QSLOT) * QRTR_TX_SLOTS);
+  mInit = (mRx != NULL && mTx != NULL && mQRx != NULL && mQTx != NULL);
 }
 
 /* polling thread: a GPR packet arrived */
@@ -55,10 +62,33 @@ VOID LabGprRx(CONST UINT8 *Data, UINT32 Len)
   KeReleaseSpinLock (&mLock, irql);
 }
 
+/* polling thread: a QRTR DATA packet arrived for a non-pd-mapper port */
+VOID LabQrtrRx(UINT32 SrcNode, UINT32 SrcPort, UINT32 DstPort, CONST UINT8 *Data, UINT32 Len)
+{
+  KIRQL irql;
+
+  if (!mInit) {
+    return;
+  }
+  KeAcquireSpinLock (&mLock, &irql);
+  if (mQRxTail - mQRxHead < QRTR_RX_SLOTS) {
+    QSLOT *s = &mQRx[mQRxTail % QRTR_RX_SLOTS];
+    s->Hdr.SrcNode = SrcNode;
+    s->Hdr.SrcPort = SrcPort;
+    s->Hdr.DstNode = 1;
+    s->Hdr.DstPort = DstPort;
+    s->Hdr.Len = MIN (Len, TAUDIO_QRTR_MAX);
+    CopyMem (s->Data, Data, s->Hdr.Len);
+    mQRxTail++;
+  }
+  KeReleaseSpinLock (&mLock, irql);
+}
+
 /* polling thread: hand queued packets to GLINK */
 VOID LabPoll(VOID)
 {
   STATIC UINT8 pkt[TAUDIO_GPR_MAX];
+  STATIC QSLOT qpkt;
   UINT32 len;
   KIRQL irql;
 
@@ -66,13 +96,24 @@ VOID LabPoll(VOID)
     KeAcquireSpinLock (&mLock, &irql);
     if (mTxHead == mTxTail) {
       KeReleaseSpinLock (&mLock, irql);
-      return;
+      break;
     }
     len = mTx[mTxHead % TX_SLOTS].Len;
     CopyMem (pkt, mTx[mTxHead % TX_SLOTS].Data, len);
     mTxHead++;
     KeReleaseSpinLock (&mLock, irql);
     GprSendRaw (pkt, len);
+  }
+  while (mInit && QrtrIsUp ()) {
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mQTxHead == mQTxTail) {
+      KeReleaseSpinLock (&mLock, irql);
+      break;
+    }
+    qpkt = mQTx[mQTxHead % QRTR_TX_SLOTS];
+    mQTxHead++;
+    KeReleaseSpinLock (&mLock, irql);
+    QrtrSendData (qpkt.Hdr.SrcPort, qpkt.Hdr.DstNode, qpkt.Hdr.DstPort, qpkt.Data, qpkt.Hdr.Len);
   }
 }
 
@@ -347,6 +388,53 @@ NTSTATUS LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT32 *In
     }
     st = DoPmic (Buf);
     *Info = NT_SUCCESS (st) ? sizeof (TAUDIO_PMIC) : 0;
+    break;
+  case IOCTL_TAUDIO_QRTR_LIST: {
+    TAUDIO_QRTR_LIST *l = Buf;
+    if (OutLen < sizeof (*l)) {
+      return STATUS_BUFFER_TOO_SMALL;
+    }
+    ZeroMem (l, sizeof (*l));
+    l->Count = QrtrCopyServices (l->Entry, 64);
+    *Info = sizeof (*l);
+    break;
+  }
+  case IOCTL_TAUDIO_QRTR_SEND: {
+    CONST TAUDIO_QRTR_HDR *h = Buf;
+    if (InLen < sizeof (*h) || h->Len > TAUDIO_QRTR_MAX || InLen < sizeof (*h) + h->Len) {
+      return STATUS_INVALID_PARAMETER;
+    }
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mQTxTail - mQTxHead >= QRTR_TX_SLOTS) {
+      st = STATUS_DEVICE_BUSY;
+    } else {
+      QSLOT *s = &mQTx[mQTxTail % QRTR_TX_SLOTS];
+      s->Hdr = *h;
+      if (h->Len != 0) {
+        CopyMem (s->Data, (CONST UINT8 *)(h + 1), h->Len);
+      }
+      mQTxTail++;
+    }
+    KeReleaseSpinLock (&mLock, irql);
+    break;
+  }
+  case IOCTL_TAUDIO_QRTR_RECV:
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mQRxHead != mQRxTail) {
+      QSLOT *s = &mQRx[mQRxHead % QRTR_RX_SLOTS];
+      UINT32 need = (UINT32)sizeof (TAUDIO_QRTR_HDR) + s->Hdr.Len;
+      if (OutLen < need) {
+        st = STATUS_BUFFER_TOO_SMALL;
+      } else {
+        CopyMem (Buf, &s->Hdr, sizeof (TAUDIO_QRTR_HDR));
+        if (s->Hdr.Len != 0) {
+          CopyMem ((UINT8 *)Buf + sizeof (TAUDIO_QRTR_HDR), s->Data, s->Hdr.Len);
+        }
+        *Info = need;
+        mQRxHead++;
+      }
+    }
+    KeReleaseSpinLock (&mLock, irql);
     break;
   default:
     st = STATUS_INVALID_DEVICE_REQUEST;

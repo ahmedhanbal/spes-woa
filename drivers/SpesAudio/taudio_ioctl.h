@@ -18,9 +18,13 @@
 #define IOCTL_TAUDIO_BUF      TAUDIO_IOCTL (5)   /* in/out: TAUDIO_BUF (+ data for write) */
 #define IOCTL_TAUDIO_PMIC     TAUDIO_IOCTL (6)   /* in/out: TAUDIO_PMIC (read only) */
 
-#define IOCTL_TAUDIO_I2C_LIST TAUDIO_IOCTL (7)   /* in/out: TAUDIO_I2C_LIST */
+#define IOCTL_TAUDIO_I2C_LIST  TAUDIO_IOCTL (7)   /* in/out: TAUDIO_I2C_LIST */
+#define IOCTL_TAUDIO_QRTR_LIST TAUDIO_IOCTL (8)   /* out: TAUDIO_QRTR_LIST */
+#define IOCTL_TAUDIO_QRTR_SEND TAUDIO_IOCTL (9)   /* in: TAUDIO_QRTR_HDR + payload */
+#define IOCTL_TAUDIO_QRTR_RECV TAUDIO_IOCTL (10)  /* out: TAUDIO_QRTR_HDR + payload, 0 bytes if none */
 
 #define TAUDIO_GPR_MAX       4096
+#define TAUDIO_QRTR_MAX      6144
 
 typedef struct {
   unsigned int AdspState;      /* SMP2P slave-kernel bits, 0 if not booted */
@@ -68,3 +72,18 @@ typedef struct {
   unsigned int Sid, Addr, Count;   /* Addr = periph << 8 | reg, Count <= 32, same peripheral */
   unsigned short Value[32];
 } TAUDIO_PMIC;
+
+typedef struct {
+  unsigned int Svc, Inst, Node, Port;
+} TAUDIO_QRTR_SVC;
+
+typedef struct {
+  unsigned int Count;
+  TAUDIO_QRTR_SVC Entry[64];
+} TAUDIO_QRTR_LIST;
+
+/* QRTR DATA packet header (followed immediately by Len payload bytes).
+   SEND uses SrcPort/DstNode/DstPort/Len; RECV fills SrcNode/SrcPort/DstPort/Len. */
+typedef struct {
+  unsigned int SrcNode, SrcPort, DstNode, DstPort, Len;
+} TAUDIO_QRTR_HDR;

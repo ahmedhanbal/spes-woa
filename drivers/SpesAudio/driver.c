@@ -10,7 +10,7 @@
 #include <wdf.h>
 #include "Audio.h"
 
-#define SPES_AUDIO_VERSION "v0.11 (spes: APR)"
+#define SPES_AUDIO_VERSION "v0.12 (spes: APR + QRTR client)"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;

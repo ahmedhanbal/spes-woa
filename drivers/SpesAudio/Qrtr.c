@@ -45,10 +45,10 @@ STATIC UINTN   mSrvCount, mLookups, mPdReqs, mOther, mResumes;
 
 STATIC VOID QrtrSend(UINT32 Type, UINT32 SrcPort, UINT32 DstNode, UINT32 DstPort, CONST VOID *Payload, UINT32 Len)
 {
-  UINT8 buf[sizeof (QRTR_HDR_V1) + 512];
+  STATIC UINT8 buf[sizeof (QRTR_HDR_V1) + 6144];
   UINT32 n;
 
-  if (Len > 512) {
+  if (Len > 6144) {
     return;
   }
   ZeroMem (buf, sizeof (buf));
@@ -91,6 +91,7 @@ STATIC CONST CHAR8 *SvcName(UINT32 Svc)
   case 0x2B: return "ssctl";
   case 0x40: return "servreg-loc";
   case 0x42: return "servreg-notif";
+  case 0x190: return "sns-client";
   default:   return "";
   }
 }
@@ -246,9 +247,8 @@ STATIC VOID QrtrRx(CONST UINT8 *P, UINT32 Len)
     }
     if (dstPort == PORT_PDM && size >= 7 && P[hlen] == QMI_REQ) {
       PdMapperRx (srcNode, srcPort, *(CONST UINT16 *)(P + hlen + 1), *(CONST UINT16 *)(P + hlen + 3), P + hlen, size);
-    } else if (mOther++ < 16) {
-      Out ("  t=%u.%03u qrtr DATA %u:%x -> port %x, %u B, qmi %02x txn %04x msg %04x\r\n", T, srcNode, srcPort, dstPort,
-           size, P[hlen], *(CONST UINT16 *)(P + hlen + 1), *(CONST UINT16 *)(P + hlen + 3));
+    } else {
+      LabQrtrRx (srcNode, srcPort, dstPort, P + hlen, size);
     }
     break;
   case QRTR_TYPE_RESUME_TX:
@@ -294,4 +294,25 @@ VOID QrtrSummary(VOID)
     Out ("   svc %x v%u inst %x port %x %a\r\n", mSrv[i].Svc, mSrv[i].Inst & 0xFF, mSrv[i].Inst >> 8, mSrv[i].Port,
          SvcName (mSrv[i].Svc));
   }
+}
+
+BOOLEAN QrtrIsUp(VOID)
+{
+  return GlinkChanUp (CHAN) && mHelloRx;
+}
+
+VOID QrtrSendData(UINT32 SrcPort, UINT32 DstNode, UINT32 DstPort, CONST VOID *Data, UINT32 Len)
+{
+  if (QrtrIsUp ()) {
+    QrtrSend (QRTR_TYPE_DATA, SrcPort, DstNode, DstPort, Data, Len);
+  }
+}
+
+UINT32 QrtrCopyServices(VOID *OutBuf, UINT32 MaxEntries)
+{
+  UINT32 n = (UINT32)MIN (mSrvCount, (UINTN)MaxEntries);
+  if (n != 0) {
+    CopyMem (OutBuf, mSrv, n * sizeof (mSrv[0]));
+  }
+  return n;
 }
