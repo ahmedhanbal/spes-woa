@@ -60,15 +60,6 @@ static VOID BthxDeliverPacket(PDEVICE_CONTEXT Ctx, UCHAR Type, const UCHAR *Data
 
     if (Type == HciPacketEvent) {
         Ctx->CntEvtRx++;
-        if (Ctx->CntEvtRx <= 60 || (Len >= 2 && (Data[0] == 0x01 || Data[0] == 0x02 || Data[0] == 0x0F || Data[0] == 0x22 || Data[0] == 0x2F || Data[0] == 0x3E || Data[0] == 0x10))) {
-            USHORT op = (Data[0] == 0x0E && Len >= 5) ? (USHORT)(Data[3] | ((USHORT)Data[4] << 8)) :
-                        (Data[0] == 0x0F && Len >= 6) ? (USHORT)(Data[4] | ((USHORT)Data[5] << 8)) : 0;
-            UCHAR stByte = (Data[0] == 0x0E && Len >= 6) ? Data[5] :
-                           (Data[0] == 0x0F && Len >= 3) ? Data[2] :
-                           (Len >= 3 ? Data[2] : 0);
-            LogPrint("HCI<-EVT #%u evt=0x%02x len=%u op=0x%04x b=0x%02x\n",
-                     Ctx->CntEvtRx, Data[0], Len, op, stByte);
-        }
     } else {
         Ctx->CntAclRx++;
     }
@@ -343,13 +334,6 @@ VOID BthxEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
             if (inSz >= need && (hci->Type == HciPacketCommand || hci->Type == HciPacketAclData)) {
                 if (hci->Type == HciPacketCommand) {
                     ctx->CntCmdTx++;
-                    if (hci->DataLen >= 3) {
-                        USHORT op = (USHORT)(hci->Data[0] | ((USHORT)hci->Data[1] << 8));
-                        if (ctx->CntCmdTx <= 60 || op == 0x0401 || op == 0x0402 || op == 0x0C03 ||
-                            op == 0x200B || op == 0x200C || op == 0x2041 || op == 0x2042) {
-                            LogPrint("HCI->CMD #%u op=0x%04x len=%u\n", ctx->CntCmdTx, op, hci->DataLen);
-                        }
-                    }
                 } else {
                     ctx->CntAclTx++;
                 }
