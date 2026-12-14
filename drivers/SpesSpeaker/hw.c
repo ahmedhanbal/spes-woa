@@ -962,7 +962,7 @@ NTSTATUS HwMicPrepare(PVOID Owner, BOOLEAN Headset, PHYSICAL_ADDRESS RingPa, ULO
         RtlZeroMemory(g_MicPosVa, PAGE_SIZE);
         MicCodec(TRUE, Headset);
         step = "port config";
-        dw[0] = ch; dw[1] = 48000; dw[2] = 16; dw[3] = (ch == 2 ? 3u : 1u) | (1u << 16);   /* DEC0 (+ DEC1 for dual-mic) */
+        dw[0] = 1; dw[1] = 48000; dw[2] = 16; dw[3] = ch | ((ch == 2 ? 3u : 1u) << 16);   /* DEC0 (+ DEC1 for dual-mic) */
         status = AfeParam(AFE_PORT_TX3, 0x0001020C, 0x000102B8, dw, 4);
     }
     if (NT_SUCCESS(status)) {
