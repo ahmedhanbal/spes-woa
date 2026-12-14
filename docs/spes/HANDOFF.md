@@ -227,15 +227,37 @@ Storage and boot:
   wakes cleanly with the power button (touch does not wake it) to the Lock Screen and restores user brightness (`panel on` +
   `brightness X%`) without hitting `0x14F`. Idle display-off set to 2 min battery / 5 min AC (`powercfg /change monitor-timeout-dc 2` / `-ac 5`).
 
-## 16. Sensors Hub survey [measured 2026-12-14, SpesAudio v0.12]
+## 16. Sensors Hub, auto-brightness, and rotation [measured 2026-12-14, SpesAudio v0.13 + SpesGpuW v0.47.1]
 
 - All physical sensors on `spes` are on the ADSP/SSC (none on APPS `i2c@4a80000..4a90000` in `spes.dts`).
-- `SpesAudio` v0.12 exposes `IOCTL_TAUDIO_QRTR_LIST/SEND/RECV` to user mode. Live QMI `SNS_CLIENT_REQ_V01` (`0x0020`) + Protobuf
-  `sns_suid_req` (`msg_id=512`, SUID `0xabababababababab` x2) to `svc 0x190` (`sns-client`, ADSP node 5 port `0x0f`) succeeds
-  (`QMI result=0 err=0`, `SNS_SUID_EVENT` `msg_id=768`).
-- Currently registered inside `sensor_pd`: internal framework sensors (`timer`, `resampler`, `async_com_port`
-  `0x46670b152915b0a9 / 0x738a8c910fd127c5`, `remote_proc_state`), while `registry` (`sns_registry`) and all physical sensors
-  (`accel`, `ambient_light`, `proximity`, `gyro`, `mag`) return empty SUIDs.
-- Missing link: the ADSP offers GLINK channel `fastrpcglink-apps-dsp` (`lcid 4 rcid 2 down (no client)` in `SpesAudio.log`).
-  On Android, `sscrpcd` serves `/vendor/etc/sensors/config/*.json` and `/mnt/vendor/persist/sensors/registry/` over FastRPC
-  reverse-RPC so `sns_registry` initializes and probes all physical sensors natively inside the ADSP.
+- `SpesAudio` v0.12/v0.13 exposes `IOCTL_TAUDIO_QRTR_LIST/SEND/RECV` (QRTR service `0x190` `sns-client`, ADSP node 5 port `0x0f`) and
+  `IOCTL_TAUDIO_FASTRPC_SEND/RECV` (`0x80B`/`0x80C`) over GLINK channel `fastrpcglink-apps-dsp`, plus `MemoryFence()` around
+  `IOCTL_TAUDIO_BUF` shared DMA reads/writes.
+- Native ADSP `sensor_pd` bring-up (`tools/sensors/sscrpcd.cs`, scheduled task `SpesSscrpcd` at `ONSTART` as `SYSTEM`):
+  - Maps apps SMMU (`0x0C600000`, `IDR1=0x50000030` -> `npage=64`, CB0 at `+0x40000`) SID `0x1C3` (`compute-cb@3`, `reg=<3>` from
+    `spes.dts` / `sm6115.dtsi`) to an identity CB (`SMR7`/`CB6`), allocates a 256 KB contiguous WC DMA buffer (`dma = (3ULL << 32) | pa`),
+    attaches to `SENSORS_PD` (`pd=2`) via `FASTRPC_INIT_ATTACH`, registers `adsp_default_listener`, and serves `remotectl` + `apps_std`
+    (`fopen`, `fopen_with_env`, `fread`, `fwrite`, `fclose`, `fseek`, `ftell`, `flen`, `fflush`, `fgets`, `fsync`, `fremove`, `opendir`,
+    `readdir`, `closedir`, `mkdir`, `stat` [method 31], `frename` [method 33], `getenv`) from `C:\spes\sensors\`.
+  - `C:\spes\sensors\` holds sensor configs/registry from the phone's `/vendor/etc/sensors/`, `libsns_*.so` from `/vendor/lib/rfsa/adsp/`,
+    `soc0/*` (`soc_id=518`, `hw_platform=IDP`), and `ro.boot.lcmtype` (`dsi_panel_c3q_45_02_0c_fhdp_video_display`).
+  - `sns_registry` parses all 71 configs and probes 10 live calibrated (`ACCURACY_HIGH`, `st=3`) sensors inside the ADSP:
+    - `accel`: `e8118510b84e37ce:424d9ff8d50e42b6` (`[0.077, -0.287, 9.771]` m/s^2 flat)
+    - `gyro`: `e8118510b84e3a76:424d9ff8d50e42b6` (`[-0.003, 0.001, 0.001]` rad/s)
+    - `mag`: `a54dcf30ec041e0f:ebd5604d09d379bc` (`[-23.70, -0.60, 5.10]` uT)
+    - `ambient_light`: `e9113fb7147aee96:e4ccdbe22a2aa3a2` (`16.9-17.9` lux indoor)
+    - Fused/virtual: `gravity`, `device_orient`, `rotv`, `game_rv`, `tilt`, `sar`. (`spes` has no dedicated IR proximity diode; stock
+      Android uses ultrasonic virtual proximity.)
+- Auto-brightness + auto-rotate daemon (`tools/sensors/spessensors.cs`, scheduled task `SpesSensors` at `ONLOGON` in interactive Session 1):
+  - Shares `SpesAudio`'s single global QRTR RX ring (`mQRx`) for both sensors:
+    - `ambient_light` on-change (`msg_id=514`) -> EMA smoothing + logarithmic AMOLED curve `5 + 28*log10(1 + lux*1.2)` -> smooth WMI
+      `WmiMonitorBrightnessMethods` ramp, preserving manual slider bias; toggled via `C:\spes\autobright.off` (`Auto Brightness.lnk`).
+    - `accel` (`msg_id=513`, 25 Hz min ODR, 10-sample ~400 ms debounce, `|az| < 7.5` flat-on-desk guard) -> Win32 CCD API
+      (`QueryDisplayConfig` / `SetDisplayConfig`; legacy `ChangeDisplaySettingsEx` fails with `DISP_CHANGE_BADMODE` because only the native
+      `1080x2400` source mode is listed); stops `accel` stream (`msg_id=10`) when `C:\spes\autorotate.off` is set (`Auto Rotate.lnk`).
+- WDDM 1.3 display rotation (`SpesGpuW` v0.47.1):
+  - Advertises `Rotate90`/`Rotate180`/`Rotate270` in `DispEnumCofuncModality`, `DriverRotation=1` in `TgQueryVidPnHWCapability`, tracks
+    active path rotation in `DispCommitVidPn`/`DispUpdateActivePath`, reports `(D3DDDI_ROTATION)DispGetRotation()` for primaries in
+    `TgDescribeAllocation` (critical: returning `IDENTITY` while rotated causes DWM to reject every primary and exhaust contiguous RAM),
+    and implements bounds-checked rotated Present `Blt` (CDD `Flags.Rotate`) + rotated scanout fallback.
+  - Verified live in portrait (`rot 1`) and landscape (`rot 4`) at 55-60 fps zero-copy direct scanout, 0 overruns, 0 faults.
