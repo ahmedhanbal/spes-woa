@@ -3,6 +3,10 @@
 You are taking over a hardware port. The human (Ahmed) gives you only this repo (unzipped) and an Ubuntu WSL2 shell. You have no GitHub credentials unless he says otherwise. He runs the phone; you write code and tell him exactly what to run and what output to paste back.
 Read this file fully, then `docs/spes/HANDOFF.md` (hardware facts, measured values, memory map) and `docs/spes/BUILD_SETUP.md`.
 
+> **Partly outdated since 2026-12-14.** Windows now runs from the internal storage and starts from our menu in `boot_b`, so "RAM boot
+> only" (rule 2) and the state below describe the beginning. Current state: `HANDOFF.md` sections 12 and 13 and `ROADMAP.md`. Flashing,
+> slot changes and partition changes still need Ahmed's OK each time.
+
 ## 0. Hard rules
 1. **Never `git push`**, except to `github.com/ahmedhanbal/spes-woa`, which Ahmed allowed on 2026-12-13 for the driver builds (no force push without asking; commit with his Gmail address). Commit locally on `main`; hand changes over as patches/zip. Ahmed was explicit.
 2. **RAM boot only:** `fastboot boot image.img`. Never `fastboot flash/erase`, never write partitions, never use the slot-switch / "AB-FIX" menu items (`AbSlot.c` writes GPT attributes on boot_a/boot_b). Backup first: `su -c sh spes_dump.sh --backup` on the phone.
