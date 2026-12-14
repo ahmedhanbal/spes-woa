@@ -172,8 +172,13 @@ Storage and boot:
 ## 13. Microphone [measured 2026-12-14, `tools/audio/mictest.cs`]
 
 - Main microphone as in mixer_paths.xml "voice-rec-mic": AMIC1 -> ADC1 -> SoundWire VA/TX master port 1 (slave port 0, interval 3,
-  offset 1) -> SWR_MIC0 -> TX macro DEC0 -> AFE port 0xB037 (TX_CODEC_DMA_TX_3), channel mask 1. Second microphone: AMIC3 -> ADC2
-  (input INP3) -> SWR_MIC4 -> DEC1, not tried.
+  offset 1) -> SWR_MIC0 -> TX macro DEC0 -> AFE port 0xB037 (TX_CODEC_DMA_TX_3), channel mask 1.
+- Second microphone (SpesSpeaker v1.8.1, as in mixer_paths.xml "handset-dmic-endfire"): AMIC3 (top) -> MICBIAS3 (0x3071=0xFA,
+  0x3072=0x01, 0x3025=0x62 = 2.7 V) -> ADC2 MUX INP3 (0x3127=0x80) -> ADC2 (0x300F=0x94, 30 dB) -> VA_SWR master port 2 / slave
+  port 1 -> SWR_MIC4 -> TX macro DEC1 (0x10C=1, 0x108=5, 0x480/0x484/0x48C/0x498) -> AFE port 0xB037 with 2 channels (dw[0]=1 minor
+  version, dw[3]=2 | (3<<16) for DEC0+DEC1). `mic.c` captures 2-ch interleaved `[AMIC1, AMIC3]` from the DSP ring and runs a 48-tap
+  fixed-point NLMS adaptive noise canceller (24-sample primary delay for 360-degree acoustic coverage + near-field speech guard
+  freezing adaptation when `envD > 1.25 * envX`), outputting clean 48 kHz mono to Windows (~13-15 dB measured background reduction).
 - DSP: the mirror image of playback. ASM push mode open 0x10DDA (flag 1 << 29) writes into our ring, ADM open with mode 2 (live
   record), matrix map with matrix id 1 (TX).
 - Bolero 2.1 only: VA_TOP_CSR_SWR_MIC_CTL0..2 (0x0A7300D0/D4/D8) mask 0xEE must be 0xCC. With the reset value 0xEE every sample is 0
