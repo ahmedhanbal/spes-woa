@@ -505,18 +505,30 @@ NTSTATUS UartSetBaud(PGENI_UART U, ULONG Baud, BOOLEAN FlowCtrl)
 
 static VOID UartDrainHwToStash(PGENI_UART U)
 {
-    ULONG st, wc, last, lastBytes, freeBytes, wordsToRead, i;
+    ULONG sirq, st, wc, last, lastBytes, freeBytes, wordsToRead, i;
 
     if (!U->Ready) return;
 
     for (;;) {
+        sirq = MmioRead32(&U->Se, SE_GENI_S_IRQ_STATUS);
+        if (sirq & (1u << 25)) {
+            LogPrint("UART RX FIFO overrun (sirq=%08x)\n", sirq);
+            MmioWrite32(&U->Se, SE_GENI_S_IRQ_CLEAR, (1u << 25));
+        }
+        freeBytes = (ULONG)sizeof(U->RxStash) - (U->RxTail - U->RxHead);
+        if (freeBytes < 64) {
+            break;
+        }
+        /* Match Linux qcom_geni_serial.c: only read RX FIFO on WATERMARK or LAST,
+           clearing S_IRQ BEFORE reading RX_FIFO_STATUS so RX_LAST_BYTE_VALID is latched. */
+        if (!(sirq & (S_RX_FIFO_WATERMARK_EN | S_RX_FIFO_LAST_EN))) {
+            break;
+        }
+        MmioWrite32(&U->Se, SE_GENI_S_IRQ_CLEAR, sirq & (S_RX_FIFO_WATERMARK_EN | S_RX_FIFO_LAST_EN));
+
         st = MmioRead32(&U->Se, SE_GENI_RX_FIFO_STATUS);
         wc = st & RX_FIFO_WC_MASK;
         if (wc == 0) {
-            break;
-        }
-        freeBytes = (ULONG)sizeof(U->RxStash) - (U->RxTail - U->RxHead);
-        if (freeBytes < 4) {
             break;
         }
         last = (st & RX_LAST) != 0;
@@ -535,12 +547,6 @@ static VOID UartDrainHwToStash(PGENI_UART U)
             for (ULONG b = 0; b < n; b++) {
                 U->RxStash[U->RxTail % sizeof(U->RxStash)] = (UCHAR)((w >> (b * 8)) & 0xFFu);
                 U->RxTail++;
-            }
-        }
-        {
-            ULONG sirq = MmioRead32(&U->Se, SE_GENI_S_IRQ_STATUS);
-            if (sirq != 0) {
-                MmioWrite32(&U->Se, SE_GENI_S_IRQ_CLEAR, sirq);
             }
         }
     }
