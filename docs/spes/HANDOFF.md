@@ -226,3 +226,16 @@ Storage and boot:
   press locks Windows and sends `SC_MONITORPOWER=2`, turning the OLED completely dark (`panel off (backlight 0x000): done`);
   wakes cleanly with the power button (touch does not wake it) to the Lock Screen and restores user brightness (`panel on` +
   `brightness X%`) without hitting `0x14F`. Idle display-off set to 2 min battery / 5 min AC (`powercfg /change monitor-timeout-dc 2` / `-ac 5`).
+
+## 16. Sensors Hub survey [measured 2026-12-14, SpesAudio v0.12]
+
+- All physical sensors on `spes` are on the ADSP/SSC (none on APPS `i2c@4a80000..4a90000` in `spes.dts`).
+- `SpesAudio` v0.12 exposes `IOCTL_TAUDIO_QRTR_LIST/SEND/RECV` to user mode. Live QMI `SNS_CLIENT_REQ_V01` (`0x0020`) + Protobuf
+  `sns_suid_req` (`msg_id=512`, SUID `0xabababababababab` x2) to `svc 0x190` (`sns-client`, ADSP node 5 port `0x0f`) succeeds
+  (`QMI result=0 err=0`, `SNS_SUID_EVENT` `msg_id=768`).
+- Currently registered inside `sensor_pd`: internal framework sensors (`timer`, `resampler`, `async_com_port`
+  `0x46670b152915b0a9 / 0x738a8c910fd127c5`, `remote_proc_state`), while `registry` (`sns_registry`) and all physical sensors
+  (`accel`, `ambient_light`, `proximity`, `gyro`, `mag`) return empty SUIDs.
+- Missing link: the ADSP offers GLINK channel `fastrpcglink-apps-dsp` (`lcid 4 rcid 2 down (no client)` in `SpesAudio.log`).
+  On Android, `sscrpcd` serves `/vendor/etc/sensors/config/*.json` and `/mnt/vendor/persist/sensors/registry/` over FastRPC
+  reverse-RPC so `sns_registry` initializes and probes all physical sensors natively inside the ADSP.
