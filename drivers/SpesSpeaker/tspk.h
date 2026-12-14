@@ -17,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v1.7.1 (spes: APR, aw87559, mic, headphones, headset mic)"
+#define TSPK_VERSION   "v1.7.2 (spes: APR, aw87559, mic, headphones, headset mic)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */
