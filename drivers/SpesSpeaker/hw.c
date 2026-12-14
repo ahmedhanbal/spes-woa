@@ -776,12 +776,14 @@ static VOID MicPath(BOOLEAN Unmuted)                        /* decimator 0 at 48
 
 VOID HwMicSetVolume(LONG Level, BOOLEAN Mute)
 {
+    Lock();
     g_MicDb = Level / 65536;
     g_MicMute = Mute;
     if (g_MicCodecOn) {
         TaWr(TX_MACRO + 0x40C, (ULONG)g_MicDb & 0xFF);
         MicPath(g_MicRunning);
     }
+    Unlock();
 }
 
 static VOID MicCodec(BOOLEAN On)
@@ -789,9 +791,8 @@ static VOID MicCodec(BOOLEAN On)
     /* microphone supply 1 at 2.7 V, request, ADC 1 with its highest gain (20 steps of 1.5 dB; Android uses 12 and boosts later) */
     static const ULONG on[][2] = { { 0x306B, 0xFA }, { 0x306C, 0x01 }, { 0x3022, 0x62 }, { 0x3457, 0x02 }, { 0x300F, 0x40 },
                                    { 0x3011, 0x40 }, { 0x300E, 0xB4 }, { 0x300F, 0x00 }, { 0x300F, 0x80 }, { 0x3010, 0xA0 } };
-    static const ULONG off[][2] = { { 0x130, 0 }, { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 } };
-    static const ULONG port[][2] = { { 0x132, 3 }, { 0x134, 1 }, { 0x135, 0 }, { 0x138, 0 }, { 0x130, 1 } };
-    ULONG i;
+    static const ULONG off[][2] = { { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 } };
+    ULONG bank, mo, so, i;
 
     if (On) {
         g_MicCodecOn = TRUE;
@@ -802,12 +803,18 @@ static VOID MicCodec(BOOLEAN On)
         for (i = 0; i < ARRAYSIZE(on); i++) {
             SwrWr(VA_SWR, 1, on[i][0], on[i][1]);
         }
-        TaWr(VA_SWR + 0x1164, 0x01000103); TaWr(VA_SWR + 0x1168, 0); TaWr(VA_SWR + 0x1174, 0);
-        for (i = 0; i < ARRAYSIZE(port); i++) {
-            SwrWr(VA_SWR, 1, port[i][0], port[i][1]);
-        }
-        TaWr(VA_SWR + 0x105C, 0x5000F);
-        TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | 0x70);     /* bank 1, 16 columns */
+        /* program VA SoundWire port 1 in the inactive bank, then switch cleanly on the next frame boundary */
+        bank = (TaRd(VA_SWR + 0x104C) & 1u) ^ 1u;
+        mo = 0x40 * bank;
+        so = 0x10 * bank;
+        TaWr(VA_SWR + 0x1124 + mo, 0x01000103); TaWr(VA_SWR + 0x1128 + mo, 0); TaWr(VA_SWR + 0x1134 + mo, 0);
+        SwrWr(VA_SWR, 1, 0x122 + so, 3);
+        SwrWr(VA_SWR, 1, 0x124 + so, 1);
+        SwrWr(VA_SWR, 1, 0x125 + so, 0);
+        SwrWr(VA_SWR, 1, 0x128 + so, 0);
+        SwrWr(VA_SWR, 1, 0x120 + so, 1);
+        TaWr(VA_SWR + 0x101C + mo, 0x5000F);
+        TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | (0x60u + so));
         TaSleep(5);
         TaWr(TX_MACRO + 0x104, 1); TaWr(TX_MACRO + 0x100, 1);       /* DEC0 <- SWR_MIC0 */
         TaWr(TX_MACRO + 0x42C, 0x0A);
@@ -825,10 +832,17 @@ static VOID MicCodec(BOOLEAN On)
     g_MicCodecOn = FALSE;
     TaWr(TX_MACRO + 0x400, 0x04);
     TaWr(TX_MACRO + 0x100, 0); TaWr(TX_MACRO + 0x104, 0);
+    bank = (TaRd(VA_SWR + 0x104C) & 1u) ^ 1u;
+    mo = 0x40 * bank;
+    so = 0x10 * bank;
+    TaWr(VA_SWR + 0x1124 + mo, 0);
+    SwrWr(VA_SWR, 1, 0x120 + so, 0);
+    TaWr(VA_SWR + 0x101C + mo, 0x5000F);
+    TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | (0x60u + so));
+    TaSleep(5);
     for (i = 0; i < ARRAYSIZE(off); i++) {
         SwrWr(VA_SWR, 1, off[i][0], off[i][1]);
     }
-    TaWr(VA_SWR + 0x1164, 0);
     g_DigClk &= 0x0F;
     g_AnaClk &= 0x07;
     SwrWr(VA_SWR, 1, 0x3408, g_AnaClk);

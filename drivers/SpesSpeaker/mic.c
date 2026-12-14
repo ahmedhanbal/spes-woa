@@ -63,7 +63,8 @@ static VOID MicUpdate(MIC_STREAM_CONTEXT *s, BOOLEAN Notify)
     s->Linear += delta;
     s->Pending += delta;
     while (Notify && s->Pending >= s->PacketSize) {
-        PUCHAR to = s->PktData[s->PacketsDone % MIC_PACKETS];
+        ULONG pkt = s->PacketsDone;
+        PUCHAR to = s->PktData[pkt % MIC_PACKETS];
         if (to != NULL) {
             first = min(s->PacketSize, s->Ring - s->ReadAt);
             RtlCopyMemory(to, s->Va + s->ReadAt, first);
@@ -74,8 +75,8 @@ static VOID MicUpdate(MIC_STREAM_CONTEXT *s, BOOLEAN Notify)
         s->ReadAt = (s->ReadAt + s->PacketSize) % s->Ring;
         s->Pending -= s->PacketSize;
         s->LastStartQpc = (ULONGLONG)qpc.QuadPart - s->PacketQpc;
-        (VOID)AcxRtStreamNotifyPacketComplete(s->Stream, s->PacketsDone, (ULONGLONG)qpc.QuadPart);
         s->PacketsDone++;
+        (VOID)AcxRtStreamNotifyPacketComplete(s->Stream, pkt, (ULONGLONG)qpc.QuadPart);
     }
 }
 
@@ -195,13 +196,20 @@ static NTSTATUS MicGetCapturePacket(ACXSTREAM Stream, ULONG *LastCapturePacket, 
 {
     MIC_STREAM_CONTEXT *s = MicGetStream(Stream);
     KIRQL irql;
+    NTSTATUS status = STATUS_SUCCESS;
 
     KeAcquireSpinLock(&s->Lock, &irql);
-    *LastCapturePacket = s->PacketsDone - 1;
-    *QPCPacketStart = s->LastStartQpc;
+    if (s->PacketsDone == 0) {
+        *LastCapturePacket = 0;
+        *QPCPacketStart = 0;
+        status = STATUS_DEVICE_NOT_READY;
+    } else {
+        *LastCapturePacket = s->PacketsDone - 1;
+        *QPCPacketStart = s->LastStartQpc;
+    }
     KeReleaseSpinLock(&s->Lock, irql);
     *MoreData = FALSE;
-    return STATUS_SUCCESS;
+    return status;
 }
 
 static EVT_ACX_STREAM_GET_PRESENTATION_POSITION MicGetPresentation;
