@@ -769,12 +769,16 @@ VOID HwStreamRelease(WDFDEVICE Device, PVOID Owner)
     Unlock();
 }
 
-/* ---------------- microphone (AMIC1 built-in or AMIC2 wired headset) ---------------- */
+/* ---------------- microphone (built-in dual-mic AMIC1+AMIC3, or wired headset AMIC2) ---------------- */
 
-static VOID MicPath(BOOLEAN Unmuted)                        /* decimator 0 at 48 kHz, clocked; bit 4 = mute */
+static VOID MicPath(BOOLEAN Unmuted)                        /* decimator 0 (+ decimator 1 for dual-mic) at 48 kHz; bit 4 = mute */
 {
     BOOLEAN mute = g_MicHeadset ? g_HsMicMute : g_MicMute;
-    TaWr(TX_MACRO + 0x400, Unmuted && !mute ? 0x24 : 0x34);
+    ULONG ctl = Unmuted && !mute ? 0x24 : 0x34;
+    TaWr(TX_MACRO + 0x400, ctl);
+    if (!g_MicHeadset) {
+        TaWr(TX_MACRO + 0x480, ctl);
+    }
 }
 
 VOID HwMicSetVolume(BOOLEAN Headset, LONG Level, BOOLEAN Mute)
@@ -788,7 +792,11 @@ VOID HwMicSetVolume(BOOLEAN Headset, LONG Level, BOOLEAN Mute)
         g_MicMute = Mute;
     }
     if (g_MicCodecOn && Headset == g_MicHeadset) {
-        TaWr(TX_MACRO + 0x40C, (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF);
+        ULONG vol = (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF;
+        TaWr(TX_MACRO + 0x40C, vol);
+        if (!Headset) {
+            TaWr(TX_MACRO + 0x48C, vol);
+        }
         MicPath(g_MicRunning);
     }
     Unlock();
@@ -796,15 +804,19 @@ VOID HwMicSetVolume(BOOLEAN Headset, LONG Level, BOOLEAN Mute)
 
 static VOID MicCodec(BOOLEAN On, BOOLEAN Headset)
 {
-    /* built-in AMIC1 (MICBIAS1 2.7 V, ADC1 30 dB) vs wired headset AMIC2 (MICBIAS2 2.7 V, ADC2 MUX INP2, ADC2 30 dB) */
+    /* built-in dual-mic: AMIC1 (MICBIAS1 2.7 V, ADC1 30 dB) + AMIC3 (MICBIAS3 2.7 V, ADC2 MUX INP3, ADC2 30 dB)
+       wired headset: AMIC2 (MICBIAS2 2.7 V, ADC2 MUX INP2, ADC2 30 dB) */
     static const ULONG onBuiltIn[][2] = { { 0x3023, 0x22 }, { 0x306B, 0xFA }, { 0x306C, 0x01 }, { 0x3022, 0x62 },
-                                          { 0x3457, 0x02 }, { 0x300F, 0x40 }, { 0x3011, 0x40 }, { 0x300E, 0xB4 },
-                                          { 0x300F, 0x00 }, { 0x300F, 0x80 }, { 0x3010, 0xA0 } };
-    static const ULONG onHeadset[][2] = { { 0x3022, 0x22 }, { 0x306E, 0xFA }, { 0x306F, 0x00 }, { 0x3023, 0x62 },
-                                          { 0x3127, 0x00 }, { 0x3457, 0x02 }, { 0x300F, 0x60 }, { 0x3011, 0x40 },
-                                          { 0x300E, 0xA0 }, { 0x300F, 0x00 }, { 0x300F, 0x94 }, { 0x3010, 0xA0 } };
-    static const ULONG off[][2] = { { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 }, { 0x3023, 0x22 } };
-    ULONG bank, mo, so, i;
+                                          { 0x3071, 0xFA }, { 0x3072, 0x01 }, { 0x3025, 0x62 }, { 0x3127, 0x80 },
+                                          { 0x3457, 0x02 }, { 0x300F, 0x60 }, { 0x3011, 0x40 }, { 0x300E, 0xB4 },
+                                          { 0x300F, 0x00 }, { 0x300F, 0x94 }, { 0x3010, 0xA0 } };
+    static const ULONG onHeadset[][2] = { { 0x3022, 0x22 }, { 0x3025, 0x22 }, { 0x306E, 0xFA }, { 0x306F, 0x00 },
+                                          { 0x3023, 0x62 }, { 0x3127, 0x00 }, { 0x3457, 0x02 }, { 0x300F, 0x60 },
+                                          { 0x3011, 0x40 }, { 0x300E, 0xA0 }, { 0x300F, 0x00 }, { 0x300F, 0x94 },
+                                          { 0x3010, 0xA0 } };
+    static const ULONG off[][2] = { { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 },
+                                    { 0x3022, 0x22 }, { 0x3023, 0x22 }, { 0x3025, 0x22 } };
+    ULONG bank, mo, so, i, vol;
 
     if (On) {
         g_MicCodecOn = TRUE;
@@ -822,41 +834,58 @@ static VOID MicCodec(BOOLEAN On, BOOLEAN Headset)
                 SwrWr(VA_SWR, 1, onBuiltIn[i][0], onBuiltIn[i][1]);
             }
         }
-        /* program VA SoundWire in the inactive bank: port 1 / slv 0 (SWR_MIC0) for AMIC1, port 2 / slv 1 (SWR_MIC4) for AMIC2 */
+        /* program VA SoundWire in the inactive bank:
+           built-in: port 1 / slv 0 (SWR_MIC0 = AMIC1) AND port 2 / slv 1 (SWR_MIC4 = AMIC3)
+           headset:  port 2 / slv 1 (SWR_MIC4 = AMIC2) only */
         bank = (TaRd(VA_SWR + 0x104C) & 1u) ^ 1u;
         mo = 0x40 * bank;
         so = 0x10 * bank;
         if (Headset) {
             TaWr(VA_SWR + 0x1124 + mo, 0);
-            TaWr(VA_SWR + 0x1224 + mo, 0x01000203); TaWr(VA_SWR + 0x1228 + mo, 0); TaWr(VA_SWR + 0x1234 + mo, 0);
             SwrWr(VA_SWR, 1, 0x120 + so, 0);
-            SwrWr(VA_SWR, 1, 0x222 + so, 3);
-            SwrWr(VA_SWR, 1, 0x224 + so, 2);
-            SwrWr(VA_SWR, 1, 0x225 + so, 0);
-            SwrWr(VA_SWR, 1, 0x228 + so, 0);
-            SwrWr(VA_SWR, 1, 0x220 + so, 1);
         } else {
-            TaWr(VA_SWR + 0x1224 + mo, 0);
             TaWr(VA_SWR + 0x1124 + mo, 0x01000103); TaWr(VA_SWR + 0x1128 + mo, 0); TaWr(VA_SWR + 0x1134 + mo, 0);
-            SwrWr(VA_SWR, 1, 0x220 + so, 0);
             SwrWr(VA_SWR, 1, 0x122 + so, 3);
             SwrWr(VA_SWR, 1, 0x124 + so, 1);
             SwrWr(VA_SWR, 1, 0x125 + so, 0);
             SwrWr(VA_SWR, 1, 0x128 + so, 0);
             SwrWr(VA_SWR, 1, 0x120 + so, 1);
         }
+        TaWr(VA_SWR + 0x1224 + mo, 0x01000203); TaWr(VA_SWR + 0x1228 + mo, 0); TaWr(VA_SWR + 0x1234 + mo, 0);
+        SwrWr(VA_SWR, 1, 0x222 + so, 3);
+        SwrWr(VA_SWR, 1, 0x224 + so, 2);
+        SwrWr(VA_SWR, 1, 0x225 + so, 0);
+        SwrWr(VA_SWR, 1, 0x228 + so, 0);
+        SwrWr(VA_SWR, 1, 0x220 + so, 1);
         TaWr(VA_SWR + 0x101C + mo, 0x5000F);
         TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | (0x60u + so));
         TaSleep(5);
         TaWr(TX_MACRO + 0x104, 1);
         TaWr(TX_MACRO + 0x100, Headset ? 5 : 1);                    /* DEC0 <- SWR_MIC4 (5) or SWR_MIC0 (1) */
+        if (!Headset) {
+            TaWr(TX_MACRO + 0x10C, 1);
+            TaWr(TX_MACRO + 0x108, 5);                              /* DEC1 <- SWR_MIC4 (5 = AMIC3) */
+        } else {
+            TaWr(TX_MACRO + 0x108, 0); TaWr(TX_MACRO + 0x10C, 0);
+        }
         TaWr(TX_MACRO + 0x42C, 0x0A);
         TaWr(TX_MACRO + 0x400, 0x14);
+        if (!Headset) {
+            TaWr(TX_MACRO + 0x480, 0x14);
+        }
         MicPath(FALSE);
         TaWr(TX_MACRO + 0x404, 0x30);                               /* high pass 75 Hz */
         TaWr(TX_MACRO + 0x418, 2); TaWr(TX_MACRO + 0x418, 1);       /* bit 0 must stay set, else the output is held at 0 */
+        if (!Headset) {
+            TaWr(TX_MACRO + 0x484, 0x30);
+            TaWr(TX_MACRO + 0x498, 2); TaWr(TX_MACRO + 0x498, 1);
+        }
         TaSleep(6);
-        TaWr(TX_MACRO + 0x40C, (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF);
+        vol = (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF;
+        TaWr(TX_MACRO + 0x40C, vol);
+        if (!Headset) {
+            TaWr(TX_MACRO + 0x48C, vol);
+        }
         return;
     }
     if (!g_MicCodecOn) {
@@ -864,7 +893,9 @@ static VOID MicCodec(BOOLEAN On, BOOLEAN Headset)
     }
     g_MicCodecOn = FALSE;
     TaWr(TX_MACRO + 0x400, 0x04);
+    TaWr(TX_MACRO + 0x480, 0x04);
     TaWr(TX_MACRO + 0x100, 0); TaWr(TX_MACRO + 0x104, 0);
+    TaWr(TX_MACRO + 0x108, 0); TaWr(TX_MACRO + 0x10C, 0);
     bank = (TaRd(VA_SWR + 0x104C) & 1u) ^ 1u;
     mo = 0x40 * bank;
     so = 0x10 * bank;
@@ -925,12 +956,13 @@ NTSTATUS HwMicPrepare(PVOID Owner, BOOLEAN Headset, PHYSICAL_ADDRESS RingPa, ULO
         }
     }
     if (NT_SUCCESS(status)) {
+        ULONG ch = Headset ? 1u : 2u;
         MicClose();
         g_MicOwner = Owner;
         RtlZeroMemory(g_MicPosVa, PAGE_SIZE);
         MicCodec(TRUE, Headset);
         step = "port config";
-        dw[0] = 1; dw[1] = 48000; dw[2] = 16; dw[3] = 1 | (1u << 16);       /* one channel, DEC0 */
+        dw[0] = ch; dw[1] = 48000; dw[2] = 16; dw[3] = (ch == 2 ? 3u : 1u) | (1u << 16);   /* DEC0 (+ DEC1 for dual-mic) */
         status = AfeParam(AFE_PORT_TX3, 0x0001020C, 0x000102B8, dw, 4);
     }
     if (NT_SUCCESS(status)) {
@@ -939,13 +971,15 @@ NTSTATUS HwMicPrepare(PVOID Owner, BOOLEAN Headset, PHYSICAL_ADDRESS RingPa, ULO
         g_MicPortOn = NT_SUCCESS(status);
     }
     if (NT_SUCCESS(status)) {
+        ULONG ch = Headset ? 1u : 2u;
         step = "stream open";
-        status = AsmOpen(ASM_PORT_MIC, ASM_OPEN_PUSH_READ, g_MicPosPa, RingPa, RingBytes, 1, 48000);
+        status = AsmOpen(ASM_PORT_MIC, ASM_OPEN_PUSH_READ, g_MicPosPa, RingPa, RingBytes, ch, 48000);
         g_MicAsmOpen = NT_SUCCESS(status);
     }
     if (NT_SUCCESS(status)) {
+        ULONG ch = Headset ? 1u : 2u;
         step = "device open / routing";
-        status = AdmOpen(AFE_PORT_TX3, ASM_PORT_MIC, TRUE, 1, 48000, &g_MicCopp);
+        status = AdmOpen(AFE_PORT_TX3, ASM_PORT_MIC, TRUE, ch, 48000, &g_MicCopp);
     }
     LogPrint("%s prepare: ring %llx + %x: %08x at %s\r\n", Headset ? "hsmic" : "mic",
              (ULONGLONG)RingPa.QuadPart, RingBytes, status, NT_SUCCESS(status) ? "end" : step);

@@ -11,6 +11,8 @@
 #define MIC_PACKETS   2
 #define MIC_SLOTS     16
 #define MIC_TIMER_MS  5
+#define NR_TAPS       48                        /* 1.0 ms FIR at 48 kHz; with 0.5 ms primary delay covers +/-17 cm (full 360 deg) */
+#define NR_DELAY      24
 
 /* {8A1E6D52-70C4-4B0B-A7E2-6225A0D1C4B8} */
 static const GUID g_MicComponent = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xb8 } };
@@ -29,7 +31,7 @@ typedef struct {
     WDFDEVICE        Device;
     WDFTIMER         Timer;
     KSPIN_LOCK       Lock;
-    ULONG            PacketSize, Chunk, Ring;
+    ULONG            PacketSize, DspPktSize, DspChannels, Chunk, Ring;
     PUCHAR           Va;                        /* DSP ring, contiguous, non-cached */
     PHYSICAL_ADDRESS Pa;
     SIZE_T           AllocBytes;
@@ -43,6 +45,13 @@ typedef struct {
     ULONG            PacketsDone;
     ULONGLONG        Linear;                    /* bytes captured since creation */
     ULONGLONG        LastStartQpc, PacketQpc;   /* start of the last finished packet, length of one packet */
+    /* dual-mic adaptive noise canceller (primary AMIC1, reference AMIC3) */
+    SHORT            NrD[NR_DELAY];
+    SHORT            NrX[NR_TAPS];
+    LONG             NrW[NR_TAPS];              /* Q14 weights, clamped to [-1.5, +1.5] */
+    ULONG            NrDIdx, NrXIdx;
+    ULONG            NrEnvD, NrEnvX;            /* smoothed |d|, |x| in Q8 (~21 ms tau) */
+    ULONGLONG        NrSumD, NrSumX, NrSumE, NrSamples;
 } MIC_STREAM_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MIC_STREAM_CONTEXT, MicGetStream)
 
@@ -56,6 +65,81 @@ static KSDATAFORMAT_WAVEFORMATEXTENSIBLE g_Fmt = {
 
 /* ---------------- stream ---------------- */
 
+/* Fixed-point dual-mic NLMS adaptive noise canceller: ch0 = AMIC1 (primary), ch1 = AMIC3 (top ambient reference). */
+static VOID MicProcessDual(MIC_STREAM_CONTEXT *s, SHORT *Out, ULONG Samples)
+{
+    ULONG n, k, rd = s->ReadAt;
+
+    for (n = 0; n < Samples; n++) {
+        const SHORT *pair = (const SHORT *)(s->Va + rd);
+        SHORT dIn = pair[0];
+        SHORT xIn = pair[1];
+        SHORT d;
+        LONGLONG acc = 0;
+        ULONGLONG xNorm = 524288ULL;            /* regularization floor (~rms 104) so silence does not amplify noise */
+        ULONG pos, ad, ax;
+        LONG y, err;
+
+        rd += 4;
+        if (rd >= s->Ring) {
+            rd = 0;
+        }
+        d = s->NrD[s->NrDIdx];
+        s->NrD[s->NrDIdx] = dIn;
+        if (++s->NrDIdx >= NR_DELAY) {
+            s->NrDIdx = 0;
+        }
+        s->NrX[s->NrXIdx] = xIn;
+
+        pos = s->NrXIdx;
+        for (k = 0; k < NR_TAPS; k++) {
+            LONG xk = s->NrX[pos];
+            acc += (LONGLONG)s->NrW[k] * xk;
+            xNorm += (ULONGLONG)((LONGLONG)xk * xk);
+            pos = (pos == 0) ? (NR_TAPS - 1) : (pos - 1);
+        }
+        y = (LONG)(acc >> 14);
+        err = (LONG)d - y;
+        if (err > 32767) {
+            err = 32767;
+        } else if (err < -32768) {
+            err = -32768;
+        }
+
+        ad = (ULONG)(d < 0 ? -(LONG)d : (LONG)d) << 8;
+        ax = (ULONG)(xIn < 0 ? -(LONG)xIn : (LONG)xIn) << 8;
+        s->NrEnvD = (ULONG)((LONG)s->NrEnvD + (((LONG)ad - (LONG)s->NrEnvD) >> 10));
+        s->NrEnvX = (ULONG)((LONG)s->NrEnvX + (((LONG)ax - (LONG)s->NrEnvX) >> 10));
+
+        /* Double-talk guard: freeze adaptation when bottom mic is noticeably louder than top mic (near-field speech). */
+        if (s->NrEnvX > (40u << 8) && s->NrEnvD <= (s->NrEnvX + (s->NrEnvX >> 2))) {
+            LONGLONG scale = ((LONGLONG)err << 24) / (LONGLONG)xNorm;   /* mu = 1/16 in Q14, shifted <<14 */
+            pos = s->NrXIdx;
+            for (k = 0; k < NR_TAPS; k++) {
+                LONG xk = s->NrX[pos];
+                LONG w = s->NrW[k] - (s->NrW[k] >> 13) + (LONG)((scale * xk) >> 14);
+                if (w > 24576) {
+                    w = 24576;
+                } else if (w < -24576) {
+                    w = -24576;
+                }
+                s->NrW[k] = w;
+                pos = (pos == 0) ? (NR_TAPS - 1) : (pos - 1);
+            }
+        }
+        if (++s->NrXIdx >= NR_TAPS) {
+            s->NrXIdx = 0;
+        }
+        if (Out != NULL) {
+            Out[n] = (SHORT)err;
+        }
+        s->NrSumD += (ULONGLONG)(d < 0 ? -(LONG)d : (LONG)d);
+        s->NrSumX += (ULONGLONG)(xIn < 0 ? -(LONG)xIn : (LONG)xIn);
+        s->NrSumE += (ULONGLONG)(err < 0 ? -err : err);
+        s->NrSamples++;
+    }
+}
+
 static VOID MicUpdate(MIC_STREAM_CONTEXT *s, BOOLEAN Notify)
 {
     LARGE_INTEGER qpc = KeQueryPerformanceCounter(NULL);
@@ -68,18 +152,20 @@ static VOID MicUpdate(MIC_STREAM_CONTEXT *s, BOOLEAN Notify)
     s->LastIndex = idx;
     s->Linear += delta;
     s->Pending += delta;
-    while (Notify && s->Pending >= s->PacketSize) {
+    while (Notify && s->Pending >= s->DspPktSize) {
         ULONG pkt = s->PacketsDone;
         PUCHAR to = s->PktData[pkt % MIC_PACKETS];
-        if (to != NULL) {
+        if (s->DspChannels == 2) {
+            MicProcessDual(s, (SHORT *)to, s->PacketSize / 2);
+        } else if (to != NULL) {
             first = min(s->PacketSize, s->Ring - s->ReadAt);
             RtlCopyMemory(to, s->Va + s->ReadAt, first);
             if (first < s->PacketSize) {
                 RtlCopyMemory(to + first, s->Va, s->PacketSize - first);
             }
         }
-        s->ReadAt = (s->ReadAt + s->PacketSize) % s->Ring;
-        s->Pending -= s->PacketSize;
+        s->ReadAt = (s->ReadAt + s->DspPktSize) % s->Ring;
+        s->Pending -= s->DspPktSize;
         s->LastStartQpc = (ULONGLONG)qpc.QuadPart - s->PacketQpc;
         s->PacketsDone++;
         (VOID)AcxRtStreamNotifyPacketComplete(s->Stream, pkt, (ULONGLONG)qpc.QuadPart);
@@ -130,8 +216,10 @@ static NTSTATUS MicAllocPackets(ACXSTREAM Stream, ULONG PacketCount, ULONG Packe
         LogPrint("mic alloc: %u packets x %u bytes not supported\r\n", PacketCount, PacketSize);
         return STATUS_NOT_SUPPORTED;
     }
+    s->DspChannels = s->Headset ? 1u : 2u;
+    s->DspPktSize = PacketSize * s->DspChannels;
     s->Chunk = (PacketSize + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    s->Ring = MIC_SLOTS * PacketSize;
+    s->Ring = MIC_SLOTS * s->DspPktSize;
     s->AllocBytes = ((SIZE_T)s->Ring + PAGE_SIZE - 1) & ~((SIZE_T)PAGE_SIZE - 1);
     lo.QuadPart = 0;
     hi.QuadPart = 0xEFFFFFFF;                   /* below 4 GiB for the DSP */
@@ -226,7 +314,7 @@ static NTSTATUS MicGetPresentation(ACXSTREAM Stream, PULONGLONG PositionInBlocks
 
     KeAcquireSpinLock(&s->Lock, &irql);
     MicUpdate(s, FALSE);
-    *PositionInBlocks = s->Linear / 2;
+    *PositionInBlocks = s->Linear / (s->DspChannels != 0 ? (s->DspChannels * 2u) : 2u);
     KeReleaseSpinLock(&s->Lock, irql);
     *QPCPosition = (ULONGLONG)KeQueryPerformanceCounter(NULL).QuadPart;
     return STATUS_SUCCESS;
@@ -274,9 +362,20 @@ static NTSTATUS MicRun(ACXSTREAM Stream)
     (VOID)HwMicPosition(s, &idx);
     KeAcquireSpinLock(&s->Lock, &irql);
     s->PacketQpc = (ULONGLONG)freq.QuadPart * s->PacketSize / 96000;
-    s->LastIndex = idx < s->Ring ? (idx & ~1u) : 0;
+    s->LastIndex = idx < s->Ring ? (idx & ~(s->DspChannels * 2u - 1u)) : 0;
     s->ReadAt = s->LastIndex;
     s->Pending = 0;
+    RtlZeroMemory(s->NrD, sizeof(s->NrD));
+    RtlZeroMemory(s->NrX, sizeof(s->NrX));
+    RtlZeroMemory(s->NrW, sizeof(s->NrW));
+    s->NrDIdx = 0;
+    s->NrXIdx = 0;
+    s->NrEnvD = 0;
+    s->NrEnvX = 0;
+    s->NrSumD = 0;
+    s->NrSumX = 0;
+    s->NrSumE = 0;
+    s->NrSamples = 0;
     s->Running = TRUE;
     KeReleaseSpinLock(&s->Lock, irql);
     WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(MIC_TIMER_MS));
@@ -295,7 +394,12 @@ static NTSTATUS MicPause(ACXSTREAM Stream)
     s->Running = FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
     HwMicPause(s);
-    LogPrint("%s pause: %llu bytes, %u packets\r\n", s->Headset ? "hsmic" : "mic", s->Linear, s->PacketsDone);
+    if (s->DspChannels == 2 && s->NrSamples > 0) {
+        LogPrint("mic pause: %llu bytes, %u packets (avg d=%llu x=%llu out=%llu)\r\n", s->Linear, s->PacketsDone,
+                 s->NrSumD / s->NrSamples, s->NrSumX / s->NrSamples, s->NrSumE / s->NrSamples);
+    } else {
+        LogPrint("%s pause: %llu bytes, %u packets\r\n", s->Headset ? "hsmic" : "mic", s->Linear, s->PacketsDone);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -351,6 +455,7 @@ static NTSTATUS MicEvtCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN 
     s->Stream = stream;
     s->Device = Device;
     s->Headset = hs;
+    s->DspChannels = hs ? 1u : 2u;
     KeInitializeSpinLock(&s->Lock);
     WDF_TIMER_CONFIG_INIT_PERIODIC(&tcfg, MicTimer, MIC_TIMER_MS);
     tcfg.TolerableDelay = 0;
