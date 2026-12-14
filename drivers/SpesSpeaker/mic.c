@@ -16,6 +16,8 @@
 static const GUID g_MicComponent = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xb8 } };
 /* {8A1E6D52-70C4-4B0B-A7E2-6225A0D1C4BA} */
 static const GUID g_HsMicComponent = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xba } };
+/* {8A1E6D52-70C4-4B0B-A7E2-6225A0D1C4BB} — registered under HKR\MediaCategories in SpesSpeaker.inf */
+static const GUID g_HsMicPinName = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xbb } };
 DECLARE_CONST_UNICODE_STRING(MicCircuitName, L"Microphone0");
 DECLARE_CONST_UNICODE_STRING(HsMicCircuitName, L"HeadsetMic0");
 
@@ -517,7 +519,7 @@ static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit, BOOLEAN Headset
     pinCfg.Communication = AcxPinCommunicationNone;
     pinCfg.Category = Headset ? &KSNODETYPE_HEADSET_MICROPHONE : &KSNODETYPE_MICROPHONE;
     if (Headset) {
-        pinCfg.Name = &KSNODETYPE_HEADSET_MICROPHONE;
+        pinCfg.Name = &g_HsMicPinName;
     }
     WDF_OBJECT_ATTRIBUTES_INIT(&attr);
     attr.ParentObject = Circuit;
