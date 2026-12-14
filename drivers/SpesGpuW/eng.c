@@ -52,6 +52,74 @@ static VOID Blt(const TG_CMD *C)
         GartUnmapVa(d, md);
         return;
     }
+    if (C->Rotation == D3DKMDT_VPPR_ROTATE90 || C->Rotation == D3DKMDT_VPPR_ROTATE180 ||
+        C->Rotation == D3DKMDT_VPPR_ROTATE270) {
+        ULONG srcW = C->Src->Desc.width, srcH = C->Src->Desc.height, srcPitch = C->Src->Desc.pitch;
+        ULONG dstW = C->Dst->Desc.width, dstH = C->Dst->Desc.height, dstPitch = C->Dst->Desc.pitch;
+        SIZE_T srcSz = C->Src->Size, dstSz = C->Dst->Size;
+        RECT outRects[TG_CMD_MAX_RECTS];
+        ULONG outN = 0;
+
+        if (srcPitch > 0 && dstPitch > 0) {
+            for (i = 0; i < n; i++) {
+                RECT r = C->NumRects ? C->Rects[i] : C->DstRect;
+                LONG lx, ly, minPx = (LONG)dstW, minPy = (LONG)dstH, maxPx = -1, maxPy = -1;
+
+                /* r is in logical dst coordinates; clip against source surface */
+                if (r.left + dx < 0) r.left = -dx;
+                if (r.top + dy < 0) r.top = -dy;
+                if (r.right + dx > (LONG)srcW) r.right = (LONG)srcW - dx;
+                if (r.bottom + dy > (LONG)srcH) r.bottom = (LONG)srcH - dy;
+                if (r.right <= r.left || r.bottom <= r.top) {
+                    continue;
+                }
+                for (ly = r.top; ly < r.bottom; ly++) {
+                    SIZE_T sRow = (SIZE_T)(ly + dy) * srcPitch;
+                    const ULONG *sp;
+                    if (sRow + (SIZE_T)(r.right + dx) * 4 > srcSz) {
+                        continue;
+                    }
+                    sp = (const ULONG *)(s + sRow);
+                    for (lx = r.left; lx < r.right; lx++) {
+                        LONG px, py;
+                        if (C->Rotation == D3DKMDT_VPPR_ROTATE90) {
+                            px = ly;
+                            py = (LONG)dstH - 1 - lx;
+                        } else if (C->Rotation == D3DKMDT_VPPR_ROTATE270) {
+                            px = (LONG)dstW - 1 - ly;
+                            py = lx;
+                        } else {
+                            px = (LONG)dstW - 1 - lx;
+                            py = (LONG)dstH - 1 - ly;
+                        }
+                        if (px >= 0 && px < (LONG)dstW && py >= 0 && py < (LONG)dstH) {
+                            SIZE_T dOff = (SIZE_T)py * dstPitch + (SIZE_T)px * 4;
+                            if (dOff + 4 <= dstSz) {
+                                *(ULONG *)(d + dOff) = sp[lx + dx];
+                                if (px < minPx) minPx = px;
+                                if (py < minPy) minPy = py;
+                                if (px > maxPx) maxPx = px;
+                                if (py > maxPy) maxPy = py;
+                            }
+                        }
+                    }
+                }
+                if (maxPx >= minPx && maxPy >= minPy && outN < TG_CMD_MAX_RECTS) {
+                    outRects[outN].left = minPx;
+                    outRects[outN].top = minPy;
+                    outRects[outN].right = maxPx + 1;
+                    outRects[outN].bottom = maxPy + 1;
+                    outN++;
+                }
+            }
+        }
+        GartUnmapVa(s, ms);
+        GartUnmapVa(d, md);
+        if (outN > 0) {
+            DispPresentRects(C->Dst, outRects, outN);
+        }
+        return;
+    }
     for (i = 0; i < n; i++) {
         RECT r = C->NumRects ? C->Rects[i] : C->DstRect;
         LONG y, w;

@@ -29,6 +29,12 @@ static DXGK_DISPLAY_INFORMATION g_Post;
 static PUCHAR g_Fb;                             /* WC mapping of the framebuffer */
 static BOOLEAN g_Visible = TRUE;
 static BOOLEAN g_Committed;
+static D3DKMDT_VIDPN_PRESENT_PATH_ROTATION g_Rotation = D3DKMDT_VPPR_IDENTITY;
+
+D3DKMDT_VIDPN_PRESENT_PATH_ROTATION DispGetRotation(VOID)
+{
+    return g_Rotation;
+}
 
 static TGPU_ALLOCATION * volatile g_ScanCur;    /* primary being "scanned out" */
 
@@ -287,7 +293,7 @@ NTSTATUS DispGetScanLine(DXGKARG_GETSCANLINE *A)
 
 /* ---------------------------------------------------------------- scanout */
 
-static VOID CopyRectToFb(PUCHAR Src, ULONG SrcPitch, ULONG SrcW, ULONG SrcH, const RECT *R)
+static VOID CopyRectToFb(PUCHAR Src, ULONG SrcPitch, ULONG SrcW, ULONG SrcH, SIZE_T SrcSize, const RECT *R)
 {
     LONG l = R->left, t = R->top, r = R->right, b = R->bottom, y;
 
@@ -297,12 +303,58 @@ static VOID CopyRectToFb(PUCHAR Src, ULONG SrcPitch, ULONG SrcW, ULONG SrcH, con
     if (b > (LONG)SrcH) b = SrcH;
     if (r > (LONG)g_Post.Width) r = g_Post.Width;
     if (b > (LONG)g_Post.Height) b = g_Post.Height;
-    if (r <= l || b <= t) {
+    if (r <= l || b <= t || SrcPitch == 0) {
         return;
     }
     for (y = t; y < b; y++) {
-        RtlCopyMemory(g_Fb + (SIZE_T)y * g_Post.Pitch + (SIZE_T)l * 4, Src + (SIZE_T)y * SrcPitch + (SIZE_T)l * 4,
-                      (SIZE_T)(r - l) * 4);
+        SIZE_T sOff = (SIZE_T)y * SrcPitch + (SIZE_T)l * 4;
+        SIZE_T nBytes = (SIZE_T)(r - l) * 4;
+        if (sOff >= SrcSize) {
+            break;
+        }
+        if (sOff + nBytes > SrcSize) {
+            nBytes = SrcSize - sOff;
+        }
+        RtlCopyMemory(g_Fb + (SIZE_T)y * g_Post.Pitch + (SIZE_T)l * 4, Src + sOff, nBytes);
+    }
+}
+
+/* Fallback scanout copy when a non-direct primary is landscape (SrcW==g_Post.Height, SrcH==g_Post.Width). */
+static VOID CopyRotatedToFb(PUCHAR Src, ULONG SrcPitch, ULONG SrcW, ULONG SrcH, SIZE_T SrcSize,
+                            D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rot)
+{
+    ULONG dstW = g_Post.Width, dstH = g_Post.Height, dstPitch = g_Post.Pitch;
+    ULONG sx, sy;
+
+    if (SrcPitch == 0 || dstPitch == 0) {
+        return;
+    }
+    for (sy = 0; sy < SrcH; sy++) {
+        SIZE_T rowOff = (SIZE_T)sy * SrcPitch;
+        const ULONG *srow;
+        if (rowOff + (SIZE_T)SrcW * 4 > SrcSize) {
+            break;
+        }
+        srow = (const ULONG *)(Src + rowOff);
+        for (sx = 0; sx < SrcW; sx++) {
+            ULONG dx, dy;
+            if (Rot == D3DKMDT_VPPR_ROTATE90) {
+                dx = sy;
+                dy = dstH - 1 - sx;
+            } else if (Rot == D3DKMDT_VPPR_ROTATE270) {
+                dx = dstW - 1 - sy;
+                dy = sx;
+            } else if (Rot == D3DKMDT_VPPR_ROTATE180) {
+                dx = dstW - 1 - sx;
+                dy = dstH - 1 - sy;
+            } else {
+                dx = sx;
+                dy = sy;
+            }
+            if (dx < dstW && dy < dstH) {
+                *(ULONG *)(g_Fb + (SIZE_T)dy * dstPitch + (SIZE_T)dx * 4) = srow[sx];
+            }
+        }
     }
 }
 
@@ -316,13 +368,18 @@ VOID DispScanoutWork(VOID)
     KeWaitForSingleObject(&g_ScanLock, Executive, KernelMode, FALSE, NULL);
     al = g_ScanCur;
     if (al != NULL && !g_DirectActive && g_Fb != NULL && g_Visible && (px = AllocPixels(al)) != NULL) {
-        all.left = all.top = 0;
-        all.right = al->Desc.width;
-        all.bottom = al->Desc.height;
-        CopyRectToFb(px, al->Desc.pitch, al->Desc.width, al->Desc.height, &all);
+        if (al->Desc.width == g_Post.Height && al->Desc.height == g_Post.Width &&
+            (g_Rotation == D3DKMDT_VPPR_ROTATE90 || g_Rotation == D3DKMDT_VPPR_ROTATE270)) {
+            CopyRotatedToFb(px, al->Desc.pitch, al->Desc.width, al->Desc.height, al->Size, g_Rotation);
+        } else {
+            all.left = all.top = 0;
+            all.right = al->Desc.width;
+            all.bottom = al->Desc.height;
+            CopyRectToFb(px, al->Desc.pitch, al->Desc.width, al->Desc.height, al->Size, &all);
+        }
         if (++count <= 5) {
-            LogPrint("scanout: %ux%u pitch %u from %p (%s)\n", al->Desc.width, al->Desc.height, al->Desc.pitch, al,
-                     al->Bo != NULL ? "bo" : "vidmm");
+            LogPrint("scanout: %ux%u pitch %u rot %u from %p (%s)\n", al->Desc.width, al->Desc.height, al->Desc.pitch,
+                     (ULONG)g_Rotation, al, al->Bo != NULL ? "bo" : "vidmm");
         }
     }
     KeReleaseMutex(&g_ScanLock, FALSE);
@@ -338,8 +395,13 @@ VOID DispPresentRects(TGPU_ALLOCATION *Dst, const RECT *Rects, ULONG Count)
     }
     KeWaitForSingleObject(&g_ScanLock, Executive, KernelMode, FALSE, NULL);
     if (Dst == g_ScanCur && (px = AllocPixels(Dst)) != NULL) {
-        for (i = 0; i < Count; i++) {
-            CopyRectToFb(px, Dst->Desc.pitch, Dst->Desc.width, Dst->Desc.height, &Rects[i]);
+        if (Dst->Desc.width == g_Post.Height && Dst->Desc.height == g_Post.Width &&
+            (g_Rotation == D3DKMDT_VPPR_ROTATE90 || g_Rotation == D3DKMDT_VPPR_ROTATE270)) {
+            CopyRotatedToFb(px, Dst->Desc.pitch, Dst->Desc.width, Dst->Desc.height, Dst->Size, g_Rotation);
+        } else {
+            for (i = 0; i < Count; i++) {
+                CopyRectToFb(px, Dst->Desc.pitch, Dst->Desc.width, Dst->Desc.height, Dst->Size, &Rects[i]);
+            }
         }
     }
     KeReleaseMutex(&g_ScanLock, FALSE);
@@ -620,7 +682,12 @@ NTSTATUS DispQueryChildStatus(PDXGK_CHILD_STATUS St)
         St->HotPlug.Connected = TRUE;
         return STATUS_SUCCESS;
     case StatusRotation:
-        St->Rotation.Angle = 0;
+        switch (g_Rotation) {
+        case D3DKMDT_VPPR_ROTATE90:  St->Rotation.Angle = 90; break;
+        case D3DKMDT_VPPR_ROTATE180: St->Rotation.Angle = 180; break;
+        case D3DKMDT_VPPR_ROTATE270: St->Rotation.Angle = 270; break;
+        default:                     St->Rotation.Angle = 0; break;
+        }
         return STATUS_SUCCESS;
     default:
         return STATUS_NOT_SUPPORTED;
@@ -891,6 +958,9 @@ NTSTATUS DispEnumCofuncModality(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_ENUMVIDPN
             path->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED) {
             RtlZeroMemory(&local.ContentTransformation.RotationSupport, sizeof(local.ContentTransformation.RotationSupport));
             local.ContentTransformation.RotationSupport.Identity = 1;
+            local.ContentTransformation.RotationSupport.Rotate90 = 1;
+            local.ContentTransformation.RotationSupport.Rotate180 = 1;
+            local.ContentTransformation.RotationSupport.Rotate270 = 1;
             local.ContentTransformation.RotationSupport.Offset0 = 1;
             modified = TRUE;
         }
@@ -929,6 +999,8 @@ NTSTATUS DispCommitVidPn(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_COMMITVIDPN *A)
     D3DKMDT_HVIDPNSOURCEMODESET sset = 0;
     const DXGK_VIDPNSOURCEMODESET_INTERFACE *si = NULL;
     const D3DKMDT_VIDPN_SOURCE_MODE *pin = NULL;
+    const D3DKMDT_VIDPN_PRESENT_PATH *path = NULL;
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION rot = D3DKMDT_VPPR_IDENTITY;
     SIZE_T paths = 0;
     NTSTATUS st;
 
@@ -943,6 +1015,14 @@ NTSTATUS DispCommitVidPn(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_COMMITVIDPN *A)
         st = ti->pfnGetNumPaths(topo, &paths);
     }
     if (NT_SUCCESS(st) && paths != 0) {
+        if (NT_SUCCESS(ti->pfnAcquireFirstPathInfo(topo, &path)) && path != NULL) {
+            D3DKMDT_VIDPN_PRESENT_PATH_ROTATION r = path->ContentTransformation.Rotation;
+            if (r == D3DKMDT_VPPR_IDENTITY || r == D3DKMDT_VPPR_ROTATE90 ||
+                r == D3DKMDT_VPPR_ROTATE180 || r == D3DKMDT_VPPR_ROTATE270) {
+                rot = r;
+            }
+            ti->pfnReleasePathInfo(topo, path);
+        }
         st = vi->pfnAcquireSourceModeSet(A->hFunctionalVidPn, A->AffectedVidPnSourceId, &sset, &si);
         if (NT_SUCCESS(st)) {
             st = si->pfnAcquirePinnedModeInfo(sset, &pin);
@@ -950,9 +1030,11 @@ NTSTATUS DispCommitVidPn(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_COMMITVIDPN *A)
     }
     if (NT_SUCCESS(st)) {
         g_Committed = pin != NULL;
-        LogPrint("CommitVidPn: src %u paths %u mode %ux%u stride %u fmt %u primary %p\n", A->AffectedVidPnSourceId,
+        g_Rotation = rot;
+        LogPrint("CommitVidPn: src %u paths %u mode %ux%u stride %u fmt %u rot %u primary %p\n", A->AffectedVidPnSourceId,
                  (ULONG)paths, pin ? pin->Format.Graphics.PrimSurfSize.cx : 0, pin ? pin->Format.Graphics.PrimSurfSize.cy : 0,
-                 pin ? pin->Format.Graphics.Stride : 0, pin ? pin->Format.Graphics.PixelFormat : 0, A->hPrimaryAllocation);
+                 pin ? pin->Format.Graphics.Stride : 0, pin ? pin->Format.Graphics.PixelFormat : 0, (ULONG)g_Rotation,
+                 A->hPrimaryAllocation);
         if (!g_Committed) {
             DirectSelect(NULL);
             KeWaitForSingleObject(&g_ScanLock, Executive, KernelMode, FALSE, NULL);
@@ -974,6 +1056,18 @@ NTSTATUS DispCommitVidPn(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_COMMITVIDPN *A)
         vi->pfnReleaseSourceModeSet(A->hFunctionalVidPn, sset);
     }
     return st;
+}
+
+NTSTATUS DispUpdateActivePath(const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *A)
+{
+    D3DKMDT_VIDPN_PRESENT_PATH_ROTATION r = A->VidPnPresentPathInfo.ContentTransformation.Rotation;
+
+    if (r == D3DKMDT_VPPR_IDENTITY || r == D3DKMDT_VPPR_ROTATE90 ||
+        r == D3DKMDT_VPPR_ROTATE180 || r == D3DKMDT_VPPR_ROTATE270) {
+        g_Rotation = r;
+        LogPrint("UpdateActiveVidPnPresentPath: rot %u\n", (ULONG)g_Rotation);
+    }
+    return STATUS_SUCCESS;
 }
 
 /* ---------------------------------------------------------------- brightness (DCS 0x51 over DSI0) */

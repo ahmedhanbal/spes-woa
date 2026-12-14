@@ -19,7 +19,7 @@
 #include "msm_drm_k.h"
 #include "spesgpu_escape.h"
 
-#define TGPU_VERSION        "v0.46"
+#define TGPU_VERSION        "v0.47"
 #define TGPU_POOL_TAG       'WupG'
 
 /* ---- log.c ---- */
@@ -132,6 +132,7 @@ typedef struct _TG_CMD {
     SIZE_T            Bytes;
     ULONG             SrcSeg, DstSeg;           /* v0.30: final placement, written by DxgkDdiPatch */
     ULONGLONG         SrcAddr, DstAddr;
+    ULONG             Rotation;                 /* v0.47: D3DKMDT_VPPR_* when Flags.Rotate is set, else 0 */
 } TG_CMD;
 
 typedef VOID (*TG_FENCE_DONE)(PVOID Ctx, ULONG Fence);
@@ -159,6 +160,8 @@ NTSTATUS DispSetSourceAddress(const DXGKARG_SETVIDPNSOURCEADDRESS *A);
 NTSTATUS DispSetVisibility(const DXGKARG_SETVIDPNSOURCEVISIBILITY *A);
 NTSTATUS DispCommitVidPn(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_COMMITVIDPN *A);
 NTSTATUS DispEnumCofuncModality(PDXGKRNL_INTERFACE Dxgk, const DXGKARG_ENUMVIDPNCOFUNCMODALITY *A);
+NTSTATUS DispUpdateActivePath(const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *A);
+D3DKMDT_VIDPN_PRESENT_PATH_ROTATION DispGetRotation(VOID);
 NTSTATUS DispRecommendMonitorModes(const DXGKARG_RECOMMENDMONITORMODES *A);
 NTSTATUS DispQueryChildRelations(PDXGK_CHILD_DESCRIPTOR Rel, ULONG Size);
 NTSTATUS DispQueryChildStatus(PDXGK_CHILD_STATUS St);

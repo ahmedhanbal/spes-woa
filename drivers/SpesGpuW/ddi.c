@@ -844,6 +844,7 @@ static NTSTATUS APIENTRY TgPresent(const HANDLE hContext, DXGKARG_PRESENT *A)
         c->SrcRect = A->SrcRect;
         c->DstRect = A->DstRect;
         c->Color = A->Color;
+        c->Rotation = A->Flags.Rotate ? (ULONG)DispGetRotation() : 0;
         if (A->SubRectCnt > 0 && A->SubRectCnt <= TG_CMD_MAX_RECTS) {
             c->NumRects = A->SubRectCnt;
             for (i = 0; i < A->SubRectCnt; i++) {
@@ -1156,8 +1157,7 @@ static NTSTATUS APIENTRY TgUpdateActiveVidPnPresentPath(const HANDLE hAdapter,
                                                         const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *const A)
 {
     UNREFERENCED_PARAMETER(hAdapter);
-    UNREFERENCED_PARAMETER(A);
-    return STATUS_SUCCESS;
+    return DispUpdateActivePath(A);
 }
 
 #define VIDPN_STUB(Name, ArgType) \
@@ -1179,6 +1179,7 @@ static NTSTATUS APIENTRY TgQueryVidPnHWCapability(const HANDLE hAdapter, DXGKARG
 {
     UNREFERENCED_PARAMETER(hAdapter);
     RtlZeroMemory(&A->VidPnHWCaps, sizeof(A->VidPnHWCaps));
+    A->VidPnHWCaps.DriverRotation = 1;
     return STATUS_SUCCESS;
 }
 
