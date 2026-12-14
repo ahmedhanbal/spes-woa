@@ -1,0 +1,64 @@
+;
+; SpesBt.inf - Qualcomm WCN3990 Bluetooth BTHX transport driver for Redmi Note 11 (spes, SM6225)
+; Root-enumerated KMDF bus driver; exposes child PDO MS_BTHX_BTHMINI for inbox bthmini.sys/bthport.sys.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesBt.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesBt.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesBt_Device, Root\SpesBt
+
+[SpesBt_Device.NT]
+CopyFiles = SpesBt_CopyFiles
+
+[SpesBt_CopyFiles]
+SpesBt.sys
+
+[SpesBt_Device.NT.HW]
+AddReg = SpesBt_HwAddReg
+
+[SpesBt_HwAddReg]
+HKR,,DeviceCharacteristics,0x10001,0x0100
+HKR,,Security,,"D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;LS)"
+
+[SpesBt_Device.NT.Services]
+AddService = SpesBt, 0x00000002, SpesBt_Service
+
+[SpesBt_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesBt.sys
+
+[SpesBt_Device.NT.Wdf]
+KmdfService = SpesBt, SpesBt_WdfSection
+
+[SpesBt_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesBt Installation Disk"
+DeviceDesc       = "Qualcomm WCN3990 Bluetooth Transport (Redmi Note 11)"
+ServiceName      = "SpesBt"
