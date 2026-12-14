@@ -261,3 +261,32 @@ Storage and boot:
     `TgDescribeAllocation` (critical: returning `IDENTITY` while rotated causes DWM to reject every primary and exhaust contiguous RAM),
     and implements bounds-checked rotated Present `Blt` (CDD `Flags.Rotate`) + rotated scanout fallback.
   - Verified live in portrait (`rot 1`) and landscape (`rot 4`) at 55-60 fps zero-copy direct scanout, 0 overruns, 0 faults.
+
+## 17. Bluetooth [measured 2026-12-14, SpesBt v0.5]
+
+- Hardware (`spes.dts` `/soc/bt_wcn3990` + `/soc/qcom,qup_uart@4a8c000`, `pinctrl-khaje.c`, `gcc-khaje.c`, `spes-stock_defconfig`):
+  - Actual silicon responds to `EDL_PATCH_VER_REQ_CMD` (`0xFC00` `0x19`) with `Product=0x0000000F`, `Patch=0x0001`, `ROM=0x0103`,
+    `SoC=0x40070130` (`rom_ver=0x13`) -> **Qualcomm WCN3950** ("Comanche"), loading `cmbtfw13.tlv` (9,963 B, `dmode=3`, 41 segs) and
+    `cmnv13.bin` (1,547 B, merged `type=4` container with `type=2` NVM sub-TLV, 7 segs) extracted read-only from the phone's
+    `bluetooth_a` FAT16 partition (`\\.\PhysicalDrive4` LBA `47366..47621`) into `C:\spes\fw\bt\`.
+  - Interface: 4-wire QUP0 SE3 GENI HS-UART at `0x04A8C000` (`fw_rev=0x0204`, `proto=2` UART, 16-word TX/RX FIFOs), `TLMM_TILE_EAST`
+    GPIOs 8 (CTS), 9 (RTS), 10 (TX), 11 (RX) at `func=1` (`qup3`), plus `GPIO 87` (`bt-sw-ctrl`, input, reads `1`).
+  - Clocks: `GCC_APCS_VOTE_REG` `0x7900C` bit 13, `CBCR` `0x1F4D4`, `RCG` `0x1F4D8` (`dfsr=0x8020`, `dfs=0` manual M/N/D:
+    `GPLL0_OUT_EVEN` 300 MHz -> 7.3728 MHz for 2400/115200 baud and 48 MHz for 3 Mbps). `CONFIG_SERIAL_MSM_GENI_HALF_SAMPLING=y` in
+    `spes-stock_defconfig` -> **16x oversampling** (`div=192` at 2400, `div=4` at 115200, `div=1` at 3 Mbps).
+  - Power: PM6125 `L9` (`0x4800`, 1.800 V), `L16` (`0x4F00`, 1.800 V), `L17` (`0x5000`, 1.304 V), `L23` (`0x5600`, 3.312 V) all read
+    `en=0x80 st=0x87` (already kept on by WCSS/Wi-Fi; no `SpesRpm` change needed).
+- `drivers/SpesBt` (root-enumerated KMDF BTHX transport `Root\SpesBt`):
+  - Sends 2400 baud power-off pulse `0xC0`, 115200 baud power-on pulse `0xFC`, reads SoC version, switches to 3 Mbps (`0xFC48` code `14`),
+    downloads `cmbtfw13.tlv` + `cmnv13.bin` (patching TAG 2 BD_ADDR `02:53:50:45:53:12`, TAG 17 `data[1]=14` for WCN3950 + IBS bit off,
+    TAG 27 deep sleep off), sends `QCA_DISABLE_LOGGING` (`0xFC17` `{0x14, 0x00}`), and runs `HCI_RESET`.
+  - Exposes static child PDO `SpesBt\UART_H4` with CompatibleID `MS_BTHX_BTHMINI` so Windows' inbox `bthmini.sys` + `bthport.sys` stack
+    attaches automatically (`Bluetooth Radio`, `Microsoft Bluetooth Enumerator`, `Bluetooth LE Enumerator`, `RFCOMM`, `PAN`).
+  - Critical details learned:
+    - All BTHX WDF queues MUST set `PowerManaged = WdfFalse` (matching Microsoft `serialhcibus` `pdo.c`), because `BthMini` sends
+      `IOCTL_BTHX_GET_VERSION` / `QUERY_CAPABILITIES` *before* entering D0 (otherwise PnP StartDevice deadlocks).
+    - GENI RX FIFO polling MUST check `SE_GENI_S_IRQ_STATUS` for `S_RX_FIFO_WATERMARK_EN | S_RX_FIFO_LAST_EN` and clear those bits BEFORE
+      reading `SE_GENI_RX_FIFO_STATUS` (matching `qcom_geni_serial.c`), otherwise partial words read unlatched `0x00` padding bytes and
+      desync H4.
+  - Verified live: Classic + BLE scanning (`OPPO A12` + 600+ BLE advertisements, 0 errors/stray bytes), pairing/connecting to Windows PC,
+    and OBEX Bluetooth File Transfer (`fsquirt.exe`) received cleanly on the phone.

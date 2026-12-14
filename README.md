@@ -2,17 +2,16 @@
 
 Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
-> **LLM / new contributor: start with [`docs/spes/LLM_HANDOVER.md`](docs/spes/LLM_HANDOVER.md).** It has the rules, setup for Ubuntu/WSL2, current state and next steps.
-
 <p align="center">
   <img src="docs/spes/screenshots/desktop.jpg" width="30%" alt="Windows 11 desktop on the Redmi Note 11">
   <img src="docs/spes/screenshots/start-menu.jpg" width="30%" alt="Start menu, drawn by the Adreno 610">
   <img src="docs/spes/screenshots/about.jpg" width="30%" alt="Settings, About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
 </p>
 <p align="center">
-  <img src="docs/spes/screenshots/device-manager.jpg" width="30%" alt="Device Manager with the battery, GPU, Wi-Fi and processor devices">
-  <img src="docs/spes/screenshots/wifi.jpg" width="30%" alt="Task Manager: Qualcomm WCN3950 Wi-Fi connected with 802.11n">
-  <img src="docs/spes/screenshots/task-manager.jpg" width="30%" alt="Task Manager: Snapdragon 680 with 8 cores and Wi-Fi traffic">
+  <img src="docs/spes/screenshots/device-manager.jpg" width="23%" alt="Device Manager with audio, battery, Bluetooth, Adreno 610 GPU, WCN3950 Wi-Fi, UFS and Snapdragon 680">
+  <img src="docs/spes/screenshots/bluetooth.jpg" width="23%" alt="Bluetooth Settings and Quick Settings showing WCN3950 Bluetooth connected to PC">
+  <img src="docs/spes/screenshots/wifi.jpg" width="23%" alt="Task Manager: Qualcomm WCN3950 Wi-Fi connected with 802.11n">
+  <img src="docs/spes/screenshots/task-manager.jpg" width="23%" alt="Task Manager: Snapdragon 680 with 8 cores and Wi-Fi traffic">
 </p>
 <p align="center"><i>Windows 11 Pro ARM64 running from the phone's own storage, started without a PC (2026-12-14)</i></p>
 
@@ -20,20 +19,22 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
 Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to Android. Tested on one phone (4 GB RAM).
 
-| Feature | State |
-|---|---|
-| UEFI boot menu: Windows, Android, OrangeFox, Fastboot | works, from `boot_b` or with `fastboot boot` |
-| Display, touch (10 points) | works |
-| Adreno 610, desktop drawn by the GPU | works at 600 MHz |
-| CPU at its stock top speeds | works |
-| Wi-Fi (WPA2, 802.11g and n) | works |
-| Battery level | works, read only |
-| Volume buttons, power button locks | work |
-| Gestures: back from the left edge, two-finger right click | work |
-| USB host | works when the drive is attached in the boot menu |
-| Speakers | work, stereo (top and bottom) |
-| Microphone | works, main microphone only, no noise reduction |
-| Mobile data, calls, Bluetooth, camera, sensors, standby | not working |
+| Feature                                                   | State                                                     |
+| --------------------------------------------------------- | --------------------------------------------------------- |
+| UEFI boot menu: Windows, Android, OrangeFox, Fastboot     | works, from `boot_b` or with `fastboot boot`              |
+| Display, touch (10 points), screen rotation (90/180/270)  | works                                                     |
+| Adreno 610, desktop drawn by the GPU                      | works at 1025 MHz (up to 60 fps direct scanout)           |
+| CPU at its stock top speeds                               | works                                                     |
+| Wi-Fi (WPA2, 802.11g and n)                               | works                                                     |
+| Bluetooth (WCN3950, Classic + BLE, pairing, file transfer)| works (`SpesBt`, inbox Windows Bluetooth stack)           |
+| Sensors (ADSP hub: accel, gyro, mag, ambient light)       | works: auto-brightness and auto-rotation with toggles     |
+| Battery level                                             | works, read only                                          |
+| Volume buttons, power button locks + OLED screen off      | work (wakes cleanly on power button)                      |
+| Gestures: back from the left edge, two-finger right click | work                                                      |
+| USB host                                                  | works when the drive is attached in the boot menu         |
+| Speakers & 3.5 mm headphone jack                          | work: stereo speakers, headphones, inline mic, plug detect|
+| Microphones                                               | work: dual-mic (`AMIC1`+`AMIC3`) noise reduction + headset|
+| Mobile data, calls, camera, fingerprint, S0ix standby     | not working                                               |
 
 Do not install Windows 11 24H2 or later: it does not start on this SoC. The steps in `tools/winusb/install` are for this
 phone only, and changing partitions or boot slots can cost you your data. Details and measured facts: `docs/spes/HANDOFF.md`.
@@ -79,6 +80,7 @@ spes-woa/
 │   ├── SpesTouch/  SpesDisplay/  SpesBacklight/  SpesButtons/
 │   ├── SpesBattery/              max77729.c for spes; the topaz files next to it are not built
 │   ├── SpesCpu/  SpesRpm/  SpesGpu/  SpesGpuW/  SpesWifi/  SpesModem/
+│   └── SpesAudio/  SpesSpeaker/  SpesBt/
 ├── mesa-overlay/                 Mesa freedreno WDDM overlay and patches (spesgpu_*)
 ├── tools/
 │   ├── android/spes_dump.sh      root script: DT, iomem, partitions, buses, power/touch/display info
