@@ -89,6 +89,7 @@ HKR,,CLSID,,%Proxy.CLSID%
 HKR,,FriendlyName,,%HeadsetMicName%
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
 HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+HKR,EP\0,%PKEY_Device_DeviceDesc%,,%HeadsetMicName%
 ; 48 kHz 16-bit mono
 HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,FE,FF,01,00,80,BB,00,00,00,77,01,00,02,00,10,00,16,00,10,00,04,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
 
@@ -128,3 +129,4 @@ KSNODETYPE_ANY      = "{00000000-0000-0000-0000-000000000000}"
 PKEY_AudioEndpoint_Association               = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
 PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
 PKEY_AudioEngine_OEMFormat                   = "{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3"
+PKEY_Device_DeviceDesc                       = "{A45C254E-DF1C-4EFD-8020-67D146A850E0},2"

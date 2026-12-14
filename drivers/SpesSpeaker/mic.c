@@ -515,7 +515,7 @@ static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit, BOOLEAN Headset
     ACX_PIN_CONFIG_INIT(&pinCfg);
     pinCfg.Type = AcxPinTypeSink;
     pinCfg.Communication = AcxPinCommunicationNone;
-    pinCfg.Category = &KSNODETYPE_MICROPHONE;
+    pinCfg.Category = Headset ? &KSNODETYPE_HEADSET : &KSNODETYPE_MICROPHONE;
     WDF_OBJECT_ATTRIBUTES_INIT(&attr);
     attr.ParentObject = Circuit;
     status = AcxPinCreate(Circuit, &attr, &pinCfg, &pins[1]);
