@@ -222,3 +222,7 @@ Storage and boot:
   vote (`clk2` id 0 = 3125732 kHz, clamped by RPM to top DDR level). Both acked cleanly on boot (`SpesRpm.log`).
 - Verified step by step on hardware: 785 MHz (up to 38 fps shown, 0 overruns/faults) and **1025 MHz** (up to 55 fps shown, 0
   overruns/faults, `zap auth_and_reset: 0/0`). Running daily at `C:\spes\gpu.mhz = 1025` with `C:\spes\rpm.gpu`.
+- Screen-off / wake (`SpesGpuW` v0.46 `DispSetVisibility` -> `BlPanel` DCS `0x51 = 0`, `tools/winboot/powerlock.cs`): short power
+  press locks Windows and sends `SC_MONITORPOWER=2`, turning the OLED completely dark (`panel off (backlight 0x000): done`);
+  wakes cleanly with the power button (touch does not wake it) to the Lock Screen and restores user brightness (`panel on` +
+  `brightness X%`) without hitting `0x14F`. Idle display-off set to 2 min battery / 5 min AC (`powercfg /change monitor-timeout-dc 2` / `-ac 5`).

@@ -5,13 +5,13 @@ Order inside a section = planned order. "Works" means it was tried on the phone.
 ## Works
 
 Boot menu and start without a PC, display, touch, GPU desktop at 1025 MHz, CPU at stock speeds, Wi-Fi, battery level, volume
-buttons, stereo speakers, headphone jack (output, inline mic, and plug detection), dual-mic noise reduction (`AMIC1`+`AMIC3`), screenshot button, restart into Android or OrangeFox.
+buttons, stereo speakers, headphone jack (output, inline mic, and plug detection), dual-mic noise reduction (`AMIC1`+`AMIC3`), screen off on power lock and idle, screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
 
 - [x] Back gesture: swipe in from the left edge (Edge, Explorer, Store, Settings)
 - [x] Two-finger tap = right click (context menu)
-- [x] Power button locks Windows (like Win+L, intended)
+- [x] Power button locks Windows and turns OLED off (wakes cleanly to Lock Screen)
 - [x] 0 % brightness stays readable
 
 ## Next
@@ -21,13 +21,14 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Second microphone (`AMIC3`), for less background noise
 - [x] GPU above 600 MHz: verified 785 and 1025 MHz with `rpm.gpu` (kept at 1025 MHz)
 - [ ] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
-- [ ] Sleep / display-off: screen off on idle or sleep (currently power button locks Windows, which is intended; monitor-off/standby needs GPU driver to survive display power-down)
+- [x] Sleep / display-off: OLED off on power lock (`powerlock.exe`) and idle timeout (2 min battery / 5 min AC), wakes cleanly via `SpesGpuW` `BlPanel` without `0x14F`
 
 ## Later, hard
 
 - [ ] Bluetooth (unknown, topaz does not have it either)
 - [ ] Mobile data (needs the IPA data path; the cellular radio has to stay off until then)
-- [ ] Full sleep / Modern Standby (S0ix)
+- [ ] Full sleep / Modern Standby (S0ix) deep idle (needs PEP / driver D3 resume)
+- [ ] Hardware video decode (Qualcomm Venus VPU + Windows DXVA/MFT)
 - [ ] Fingerprint sensor (`fpc1020`, `androidboot.fpsensor=fpc`, SPI + TrustZone)
 - [ ] Sensors: rotation, proximity, light
 - [ ] Camera (very hard, may never work)
