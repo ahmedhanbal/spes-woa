@@ -14,9 +14,12 @@
 
 /* {8A1E6D52-70C4-4B0B-A7E2-6225A0D1C4B8} */
 static const GUID g_MicComponent = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xb8 } };
+/* {8A1E6D52-70C4-4B0B-A7E2-6225A0D1C4BA} */
+static const GUID g_HsMicComponent = { 0x8a1e6d52, 0x70c4, 0x4b0b, { 0xa7, 0xe2, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xba } };
 DECLARE_CONST_UNICODE_STRING(MicCircuitName, L"Microphone0");
+DECLARE_CONST_UNICODE_STRING(HsMicCircuitName, L"HeadsetMic0");
 
-typedef struct { WDFDEVICE Device; } MIC_ELEM_CONTEXT;
+typedef struct { WDFDEVICE Device; BOOLEAN Headset; } MIC_ELEM_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MIC_ELEM_CONTEXT, MicGetElem)
 
 typedef struct {
@@ -30,6 +33,7 @@ typedef struct {
     SIZE_T           AllocBytes;
     PUCHAR           Pkt[MIC_PACKETS], PktData[MIC_PACKETS];
     PMDL             Mdl[MIC_PACKETS];
+    BOOLEAN          Headset;
     BOOLEAN          Prepared, Running;
     ULONG            LastIndex;                 /* last DSP write index */
     ULONG            ReadAt;                    /* ring offset of the next packet to hand out */
@@ -55,7 +59,7 @@ static VOID MicUpdate(MIC_STREAM_CONTEXT *s, BOOLEAN Notify)
     LARGE_INTEGER qpc = KeQueryPerformanceCounter(NULL);
     ULONG idx, delta, first;
 
-    if (!s->Running || s->Ring == 0 || s->Va == NULL || !HwMicPosition(&idx) || idx >= s->Ring) {
+    if (!s->Running || s->Ring == 0 || s->Va == NULL || !HwMicPosition(s, &idx) || idx >= s->Ring) {
         return;
     }
     delta = (idx + s->Ring - s->LastIndex) % s->Ring;
@@ -235,7 +239,7 @@ static NTSTATUS MicPrepare(ACXSTREAM Stream)
     if (s->Va == NULL) {
         return STATUS_INVALID_DEVICE_STATE;
     }
-    status = HwMicPrepare(s->Pa, s->Ring);
+    status = HwMicPrepare(s, s->Headset, s->Pa, s->Ring);
     s->Prepared = NT_SUCCESS(status) ? TRUE : FALSE;
     return status;                              /* no silent fake recording when the hardware is not there */
 }
@@ -246,7 +250,7 @@ static NTSTATUS MicRelease(ACXSTREAM Stream)
     MIC_STREAM_CONTEXT *s = MicGetStream(Stream);
 
     if (s->Prepared) {
-        HwMicRelease();
+        HwMicRelease(s);
         s->Prepared = FALSE;
     }
     return STATUS_SUCCESS;
@@ -259,13 +263,13 @@ static NTSTATUS MicRun(ACXSTREAM Stream)
     LARGE_INTEGER freq;
     ULONG idx = 0;
     KIRQL irql;
-    NTSTATUS status = HwMicRun();
+    NTSTATUS status = HwMicRun(s);
 
     if (!NT_SUCCESS(status)) {
         return status;
     }
     (VOID)KeQueryPerformanceCounter(&freq);
-    (VOID)HwMicPosition(&idx);
+    (VOID)HwMicPosition(s, &idx);
     KeAcquireSpinLock(&s->Lock, &irql);
     s->PacketQpc = (ULONGLONG)freq.QuadPart * s->PacketSize / 96000;
     s->LastIndex = idx < s->Ring ? (idx & ~1u) : 0;
@@ -274,7 +278,7 @@ static NTSTATUS MicRun(ACXSTREAM Stream)
     s->Running = TRUE;
     KeReleaseSpinLock(&s->Lock, irql);
     WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(MIC_TIMER_MS));
-    LogPrint("mic run: index %u, next packet %u\r\n", idx, s->PacketsDone);
+    LogPrint("%s run: index %u, next packet %u\r\n", s->Headset ? "hsmic" : "mic", idx, s->PacketsDone);
     return STATUS_SUCCESS;
 }
 
@@ -288,8 +292,8 @@ static NTSTATUS MicPause(ACXSTREAM Stream)
     KeAcquireSpinLock(&s->Lock, &irql);
     s->Running = FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
-    HwMicPause();
-    LogPrint("mic pause: %llu bytes, %u packets\r\n", s->Linear, s->PacketsDone);
+    HwMicPause(s);
+    LogPrint("%s pause: %llu bytes, %u packets\r\n", s->Headset ? "hsmic" : "mic", s->Linear, s->PacketsDone);
     return STATUS_SUCCESS;
 }
 
@@ -303,6 +307,7 @@ static NTSTATUS MicEvtCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN 
     WDF_TIMER_CONFIG tcfg;
     MIC_STREAM_CONTEXT *s;
     ACXSTREAM stream;
+    BOOLEAN hs = (Circuit == SpkGetDevice(Device)->HsMicCircuit);
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Pin);
@@ -343,13 +348,14 @@ static NTSTATUS MicEvtCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN 
     RtlZeroMemory(s, sizeof(*s));
     s->Stream = stream;
     s->Device = Device;
+    s->Headset = hs;
     KeInitializeSpinLock(&s->Lock);
     WDF_TIMER_CONFIG_INIT_PERIODIC(&tcfg, MicTimer, MIC_TIMER_MS);
     tcfg.TolerableDelay = 0;
     WDF_OBJECT_ATTRIBUTES_INIT(&attr);
     attr.ParentObject = stream;
     status = WdfTimerCreate(&tcfg, &attr, &s->Timer);
-    LogPrint("mic stream created: %08x\r\n", status);
+    LogPrint("%s stream created: %08x\r\n", hs ? "hsmic" : "mic", status);
     return status;
 }
 
@@ -359,40 +365,66 @@ static EVT_ACX_RAMPED_VOLUME_ASSIGN_LEVEL MicVolumeAssign;
 static NTSTATUS MicVolumeAssign(ACXVOLUME Volume, ULONG Channel, LONG VolumeLevel, ACX_VOLUME_CURVE_TYPE CurveType,
                                 ULONGLONG CurveDuration)
 {
-    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(MicGetElem(Volume)->Device);
+    MIC_ELEM_CONTEXT *ec = MicGetElem(Volume);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
+    LONG clamped = max(MIC_VOL_MIN, min(MIC_VOL_MAX, VolumeLevel));
 
     UNREFERENCED_PARAMETER(Channel);
     UNREFERENCED_PARAMETER(CurveType);
     UNREFERENCED_PARAMETER(CurveDuration);
-    ctx->MicLevel = max(MIC_VOL_MIN, min(MIC_VOL_MAX, VolumeLevel));
-    HwMicSetVolume(ctx->MicLevel, ctx->MicMute != 0);
+    if (ec->Headset) {
+        ctx->HsMicLevel = clamped;
+        HwMicSetVolume(TRUE, ctx->HsMicLevel, ctx->HsMicMute != 0);
+    } else {
+        ctx->MicLevel = clamped;
+        HwMicSetVolume(FALSE, ctx->MicLevel, ctx->MicMute != 0);
+    }
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_VOLUME_RETRIEVE_LEVEL MicVolumeRetrieve;
 static NTSTATUS MicVolumeRetrieve(ACXVOLUME Volume, ULONG Channel, LONG *VolumeLevel)
 {
+    MIC_ELEM_CONTEXT *ec = MicGetElem(Volume);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
+
     UNREFERENCED_PARAMETER(Channel);
-    *VolumeLevel = SpkGetDevice(MicGetElem(Volume)->Device)->MicLevel;
+    *VolumeLevel = ec->Headset ? ctx->HsMicLevel : ctx->MicLevel;
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_MUTE_ASSIGN_STATE MicMuteAssign;
 static NTSTATUS MicMuteAssign(ACXMUTE Mute, ULONG Channel, ULONG State)
 {
-    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(MicGetElem(Mute)->Device);
+    MIC_ELEM_CONTEXT *ec = MicGetElem(Mute);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
 
     UNREFERENCED_PARAMETER(Channel);
-    ctx->MicMute = State;
-    HwMicSetVolume(ctx->MicLevel, ctx->MicMute != 0);
+    if (ec->Headset) {
+        ctx->HsMicMute = State;
+        HwMicSetVolume(TRUE, ctx->HsMicLevel, ctx->HsMicMute != 0);
+    } else {
+        ctx->MicMute = State;
+        HwMicSetVolume(FALSE, ctx->MicLevel, ctx->MicMute != 0);
+    }
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_MUTE_RETRIEVE_STATE MicMuteRetrieve;
 static NTSTATUS MicMuteRetrieve(ACXMUTE Mute, ULONG Channel, ULONG *State)
 {
+    MIC_ELEM_CONTEXT *ec = MicGetElem(Mute);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
+
     UNREFERENCED_PARAMETER(Channel);
-    *State = SpkGetDevice(MicGetElem(Mute)->Device)->MicMute;
+    *State = ec->Headset ? ctx->HsMicMute : ctx->MicMute;
+    return STATUS_SUCCESS;
+}
+
+static EVT_ACX_JACK_RETRIEVE_PRESENCE_STATE HsMicJackPresence;
+static NTSTATUS HsMicJackPresence(ACXJACK Jack, PBOOLEAN IsConnected)
+{
+    *IsConnected = SpkGetDevice(MicGetElem(Jack)->Device)->HphConnected;
     return STATUS_SUCCESS;
 }
 
@@ -406,7 +438,7 @@ static NTSTATUS MicPinSetFormat(ACXPIN Pin, ACXDATAFORMAT DataFormat)
     return STATUS_NOT_SUPPORTED;
 }
 
-static NTSTATUS MicAddElements(WDFDEVICE Device, ACXCIRCUIT Circuit)
+static NTSTATUS MicAddElements(WDFDEVICE Device, ACXCIRCUIT Circuit, BOOLEAN Headset)
 {
     WDF_OBJECT_ATTRIBUTES attr;
     ACXELEMENT elements[2];
@@ -433,6 +465,7 @@ static NTSTATUS MicAddElements(WDFDEVICE Device, ACXCIRCUIT Circuit)
         return status;
     }
     MicGetElem(elements[0])->Device = Device;
+    MicGetElem(elements[0])->Headset = Headset;
 
     ACX_MUTE_CALLBACKS_INIT(&muteCb);
     muteCb.EvtAcxMuteAssignState = MicMuteAssign;
@@ -448,18 +481,20 @@ static NTSTATUS MicAddElements(WDFDEVICE Device, ACXCIRCUIT Circuit)
         return status;
     }
     MicGetElem(elements[1])->Device = Device;
+    MicGetElem(elements[1])->Headset = Headset;
     return AcxCircuitAddElements(Circuit, elements, 2);
 }
 
-static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit)
+static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit, BOOLEAN Headset, ACXJACK *Jack)
 {
     WDF_OBJECT_ATTRIBUTES attr;
     ACXPIN pins[2];
     ACX_PIN_CALLBACKS pinCb;
     ACX_PIN_CONFIG pinCfg;
+    ACX_JACK_CALLBACKS jackCb;
     ACX_JACK_CONFIG jackCfg;
     ACX_DATAFORMAT_CONFIG fmtCfg;
-    ACXJACK jack;
+    ACXJACK jack = NULL;
     ACXDATAFORMAT fmt;
     ACXDATAFORMATLIST list;
     NTSTATUS status;
@@ -491,14 +526,27 @@ static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit)
     ACX_JACK_CONFIG_INIT(&jackCfg);
     jackCfg.Description.ChannelMapping = SPEAKER_FRONT_CENTER;
     jackCfg.Description.Color = 0;
-    jackCfg.Description.ConnectionType = AcxConnTypeAtapiInternal;
-    jackCfg.Description.GeoLocation = AcxGeoLocFront;
-    jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
-    jackCfg.Description.PortConnection = AcxPortConnIntegratedDevice;
-    WDF_OBJECT_ATTRIBUTES_INIT(&attr);
+    if (Headset) {
+        ACX_JACK_CALLBACKS_INIT(&jackCb);
+        jackCb.EvtAcxJackRetrievePresenceState = HsMicJackPresence;
+        jackCfg.Flags = AcxJackConfigJackDetection;
+        jackCfg.Callbacks = &jackCb;
+        jackCfg.Description.ConnectionType = AcxConnType3Point5mm;
+        jackCfg.Description.GeoLocation = AcxGeoLocTop;
+        jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
+        jackCfg.Description.PortConnection = AcxPortConnJack;
+    } else {
+        jackCfg.Description.ConnectionType = AcxConnTypeAtapiInternal;
+        jackCfg.Description.GeoLocation = AcxGeoLocFront;
+        jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
+        jackCfg.Description.PortConnection = AcxPortConnIntegratedDevice;
+    }
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MIC_ELEM_CONTEXT);
     attr.ParentObject = pins[1];
     status = AcxJackCreate(pins[1], &attr, &jackCfg, &jack);
     if (NT_SUCCESS(status)) {
+        MicGetElem(jack)->Device = Device;
+        MicGetElem(jack)->Headset = Headset;
         status = AcxPinAddJacks(pins[1], &jack, 1);
     }
     if (!NT_SUCCESS(status)) {
@@ -522,10 +570,13 @@ static NTSTATUS MicAddPins(WDFDEVICE Device, ACXCIRCUIT Circuit)
     if (NT_SUCCESS(status)) {
         status = AcxCircuitAddPins(Circuit, pins, 2);
     }
+    if (NT_SUCCESS(status) && Jack != NULL) {
+        *Jack = jack;
+    }
     return status;
 }
 
-NTSTATUS MicCreateCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
+NTSTATUS MicCreateCircuit(WDFDEVICE Device, BOOLEAN Headset, ACXCIRCUIT *Circuit, ACXJACK *Jack)
 {
     PACXCIRCUIT_INIT init;
     ACXCIRCUIT circuit = NULL;
@@ -534,12 +585,15 @@ NTSTATUS MicCreateCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
     NTSTATUS status;
 
     *Circuit = NULL;
+    if (Jack != NULL) {
+        *Jack = NULL;
+    }
     init = AcxCircuitInitAllocate(Device);
     if (init == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    AcxCircuitInitSetComponentId(init, &g_MicComponent);
-    (VOID)AcxCircuitInitAssignName(init, &MicCircuitName);
+    AcxCircuitInitSetComponentId(init, Headset ? &g_HsMicComponent : &g_MicComponent);
+    (VOID)AcxCircuitInitAssignName(init, Headset ? &HsMicCircuitName : &MicCircuitName);
     AcxCircuitInitSetCircuitType(init, AcxCircuitTypeCapture);
     status = AcxCircuitInitAssignAcxCreateStreamCallback(init, MicEvtCreateStream);
     if (NT_SUCCESS(status)) {
@@ -551,10 +605,10 @@ NTSTATUS MicCreateCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
         LogPrint("mic circuit: %08x\r\n", status);
         return status;
     }
-    status = MicAddElements(Device, circuit);
+    status = MicAddElements(Device, circuit, Headset);
     if (NT_SUCCESS(status)) {
         step = "pins";
-        status = MicAddPins(Device, circuit);
+        status = MicAddPins(Device, circuit, Headset, Jack);
     }
     if (!NT_SUCCESS(status)) {
         LogPrint("mic %s: %08x\r\n", step, status);

@@ -81,9 +81,14 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx->MicLevel = MIC_VOL_DEF;
     ctx->MicMute = 0;
     ctx->MicCircuit = NULL;
+    ctx->HsMicLevel = MIC_VOL_DEF;
+    ctx->HsMicMute = 0;
+    ctx->HsMicCircuit = NULL;
+    ctx->HsMicJack = NULL;
     HwSetVolume(device, FALSE, ctx->VolumeLevel, FALSE);
     HwSetVolume(device, TRUE, ctx->HphLevel, FALSE);
-    HwMicSetVolume(ctx->MicLevel, FALSE);
+    HwMicSetVolume(FALSE, ctx->MicLevel, FALSE);
+    HwMicSetVolume(TRUE, ctx->HsMicLevel, FALSE);
 
     ACX_DEVICE_CONFIG_INIT(&devCfg);
     status = AcxDeviceInitialize(device, &devCfg);
@@ -99,7 +104,8 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     LogPrint("render circuit speaker: %08x\r\n", status);
     if (NT_SUCCESS(status)) {
         LogPrint("render circuit headphone: %08x\r\n", SpkCreateRenderCircuit(device, TRUE, &ctx->HphCircuit, &ctx->HphJack));
-        LogPrint("capture circuit: %08x\r\n", MicCreateCircuit(device, &ctx->MicCircuit));
+        LogPrint("capture circuit mic: %08x\r\n", MicCreateCircuit(device, FALSE, &ctx->MicCircuit, NULL));
+        LogPrint("capture circuit headset mic: %08x\r\n", MicCreateCircuit(device, TRUE, &ctx->HsMicCircuit, &ctx->HsMicJack));
     }
     return status;
 }
@@ -128,6 +134,14 @@ static NTSTATUS SpkEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMR
             ctx->MicCircuit = NULL;
         }
     }
+    if (NT_SUCCESS(status) && ctx->HsMicCircuit != NULL) {
+        NTSTATUS hsm = AcxDeviceAddCircuit(Device, ctx->HsMicCircuit);
+        LogPrint("AcxDeviceAddCircuit headset mic: %08x\r\n", hsm);
+        if (!NT_SUCCESS(hsm)) {
+            ctx->HsMicCircuit = NULL;
+            ctx->HsMicJack = NULL;
+        }
+    }
     if (NT_SUCCESS(status)) {
         HwJackStart(Device);
     }
@@ -140,6 +154,9 @@ static NTSTATUS SpkEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 
     UNREFERENCED_PARAMETER(Translated);
     HwJackStop();
+    if (ctx->HsMicCircuit != NULL) {
+        (VOID)AcxDeviceRemoveCircuit(Device, ctx->HsMicCircuit);
+    }
     if (ctx->MicCircuit != NULL) {
         (VOID)AcxDeviceRemoveCircuit(Device, ctx->MicCircuit);
     }

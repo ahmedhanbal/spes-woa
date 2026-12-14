@@ -17,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v1.6 (spes: APR, aw87559, mic, headphones)"
+#define TSPK_VERSION   "v1.7 (spes: APR, aw87559, mic, headphones, headset mic)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */
@@ -49,11 +49,15 @@ typedef struct {
     ACXCIRCUIT  MicCircuit;            /* NULL when it could not be created: the speakers work without it */
     LONG        MicLevel;
     ULONG       MicMute;
+    ACXCIRCUIT  HsMicCircuit;          /* HeadsetMic0 (wired 3.5 mm inline mic, AMIC2) */
+    ACXJACK     HsMicJack;             /* dynamic presence tied to 3.5 mm jack */
+    LONG        HsMicLevel;
+    ULONG       HsMicMute;
 } SPK_DEVICE_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SPK_DEVICE_CONTEXT, SpkGetDevice)
 
 /* ---- mic.c ---- */
-NTSTATUS MicCreateCircuit(_In_ WDFDEVICE Device, _Out_ ACXCIRCUIT *Circuit);
+NTSTATUS MicCreateCircuit(_In_ WDFDEVICE Device, _In_ BOOLEAN Headset, _Out_ ACXCIRCUIT *Circuit, _Out_opt_ ACXJACK *Jack);
 
 /* digital gain after the 30 dB analog gain of the ADC: the raw signal of a voice is only about 2 % of full scale */
 #define MIC_VOL_MIN    (-30L * 65536)
@@ -76,10 +80,10 @@ BOOLEAN  HwReadPosition(_In_ PVOID Owner, _Out_ ULONG *ByteIndex);   /* read ind
 VOID     HwInit(VOID);
 VOID     HwJackStart(_In_ WDFDEVICE Device);
 VOID     HwJackStop(VOID);
-NTSTATUS HwMicPrepare(_In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes);
-NTSTATUS HwMicRun(VOID);
-VOID     HwMicPause(VOID);
-VOID     HwMicRelease(VOID);
-BOOLEAN  HwMicPosition(_Out_ ULONG *ByteIndex);    /* write index in the ring */
-VOID     HwMicSetVolume(_In_ LONG Level, _In_ BOOLEAN Mute);
+NTSTATUS HwMicPrepare(_In_ PVOID Owner, _In_ BOOLEAN Headset, _In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes);
+NTSTATUS HwMicRun(_In_ PVOID Owner);
+VOID     HwMicPause(_In_ PVOID Owner);
+VOID     HwMicRelease(_In_ PVOID Owner);
+BOOLEAN  HwMicPosition(_In_ PVOID Owner, _Out_ ULONG *ByteIndex);    /* write index in the ring */
+VOID     HwMicSetVolume(_In_ BOOLEAN Headset, _In_ LONG Level, _In_ BOOLEAN Mute);
 VOID     HwSetVolume(_In_ WDFDEVICE Device, _In_ BOOLEAN Headphones, _In_ LONG Level, _In_ BOOLEAN Mute);

@@ -74,8 +74,10 @@ static PVOID    g_JackThread;
 #define ASM_OPEN_PUSH_READ      0x00010DDA
 static PULONG   g_MicPosVa;
 static PHYSICAL_ADDRESS g_MicPosPa;
-static BOOLEAN  g_MicPortOn, g_MicAsmOpen, g_MicCodecOn, g_MicRunning, g_MicMute;
-static LONG     g_MicCopp = -1, g_MicDb;
+static PVOID    g_MicOwner;
+static BOOLEAN  g_MicPortOn, g_MicAsmOpen, g_MicCodecOn, g_MicRunning, g_MicHeadset;
+static BOOLEAN  g_MicMute, g_HsMicMute;
+static LONG     g_MicCopp = -1, g_MicDb, g_HsMicDb;
 
 /* ---------------- small helpers ---------------- */
 
@@ -767,63 +769,94 @@ VOID HwStreamRelease(WDFDEVICE Device, PVOID Owner)
     Unlock();
 }
 
-/* ---------------- microphone ---------------- */
+/* ---------------- microphone (AMIC1 built-in or AMIC2 wired headset) ---------------- */
 
 static VOID MicPath(BOOLEAN Unmuted)                        /* decimator 0 at 48 kHz, clocked; bit 4 = mute */
 {
-    TaWr(TX_MACRO + 0x400, Unmuted && !g_MicMute ? 0x24 : 0x34);
+    BOOLEAN mute = g_MicHeadset ? g_HsMicMute : g_MicMute;
+    TaWr(TX_MACRO + 0x400, Unmuted && !mute ? 0x24 : 0x34);
 }
 
-VOID HwMicSetVolume(LONG Level, BOOLEAN Mute)
+VOID HwMicSetVolume(BOOLEAN Headset, LONG Level, BOOLEAN Mute)
 {
     Lock();
-    g_MicDb = Level / 65536;
-    g_MicMute = Mute;
-    if (g_MicCodecOn) {
-        TaWr(TX_MACRO + 0x40C, (ULONG)g_MicDb & 0xFF);
+    if (Headset) {
+        g_HsMicDb = Level / 65536;
+        g_HsMicMute = Mute;
+    } else {
+        g_MicDb = Level / 65536;
+        g_MicMute = Mute;
+    }
+    if (g_MicCodecOn && Headset == g_MicHeadset) {
+        TaWr(TX_MACRO + 0x40C, (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF);
         MicPath(g_MicRunning);
     }
     Unlock();
 }
 
-static VOID MicCodec(BOOLEAN On)
+static VOID MicCodec(BOOLEAN On, BOOLEAN Headset)
 {
-    /* microphone supply 1 at 2.7 V, request, ADC 1 with its highest gain (20 steps of 1.5 dB; Android uses 12 and boosts later) */
-    static const ULONG on[][2] = { { 0x306B, 0xFA }, { 0x306C, 0x01 }, { 0x3022, 0x62 }, { 0x3457, 0x02 }, { 0x300F, 0x40 },
-                                   { 0x3011, 0x40 }, { 0x300E, 0xB4 }, { 0x300F, 0x00 }, { 0x300F, 0x80 }, { 0x3010, 0xA0 } };
-    static const ULONG off[][2] = { { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 } };
+    /* built-in AMIC1 (MICBIAS1 2.7 V, ADC1 30 dB) vs wired headset AMIC2 (MICBIAS2 2.7 V, ADC2 MUX INP2, ADC2 30 dB) */
+    static const ULONG onBuiltIn[][2] = { { 0x3023, 0x22 }, { 0x306B, 0xFA }, { 0x306C, 0x01 }, { 0x3022, 0x62 },
+                                          { 0x3457, 0x02 }, { 0x300F, 0x40 }, { 0x3011, 0x40 }, { 0x300E, 0xB4 },
+                                          { 0x300F, 0x00 }, { 0x300F, 0x80 }, { 0x3010, 0xA0 } };
+    static const ULONG onHeadset[][2] = { { 0x3022, 0x22 }, { 0x306E, 0xFA }, { 0x306F, 0x00 }, { 0x3023, 0x62 },
+                                          { 0x3127, 0x00 }, { 0x3457, 0x02 }, { 0x300F, 0x60 }, { 0x3011, 0x40 },
+                                          { 0x300E, 0xA0 }, { 0x300F, 0x00 }, { 0x300F, 0x94 }, { 0x3010, 0xA0 } };
+    static const ULONG off[][2] = { { 0x300E, 0x34 }, { 0x300F, 0x00 }, { 0x3010, 0x20 }, { 0x3022, 0x22 }, { 0x3023, 0x22 } };
     ULONG bank, mo, so, i;
 
     if (On) {
         g_MicCodecOn = TRUE;
+        g_MicHeadset = Headset;
         g_DigClk |= 0xF0;
         g_AnaClk |= 0x18;
         SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
         SwrWr(VA_SWR, 1, 0x3408, g_AnaClk);
-        for (i = 0; i < ARRAYSIZE(on); i++) {
-            SwrWr(VA_SWR, 1, on[i][0], on[i][1]);
+        if (Headset) {
+            for (i = 0; i < ARRAYSIZE(onHeadset); i++) {
+                SwrWr(VA_SWR, 1, onHeadset[i][0], onHeadset[i][1]);
+            }
+        } else {
+            for (i = 0; i < ARRAYSIZE(onBuiltIn); i++) {
+                SwrWr(VA_SWR, 1, onBuiltIn[i][0], onBuiltIn[i][1]);
+            }
         }
-        /* program VA SoundWire port 1 in the inactive bank, then switch cleanly on the next frame boundary */
+        /* program VA SoundWire in the inactive bank: port 1 / slv 0 (SWR_MIC0) for AMIC1, port 2 / slv 1 (SWR_MIC4) for AMIC2 */
         bank = (TaRd(VA_SWR + 0x104C) & 1u) ^ 1u;
         mo = 0x40 * bank;
         so = 0x10 * bank;
-        TaWr(VA_SWR + 0x1124 + mo, 0x01000103); TaWr(VA_SWR + 0x1128 + mo, 0); TaWr(VA_SWR + 0x1134 + mo, 0);
-        SwrWr(VA_SWR, 1, 0x122 + so, 3);
-        SwrWr(VA_SWR, 1, 0x124 + so, 1);
-        SwrWr(VA_SWR, 1, 0x125 + so, 0);
-        SwrWr(VA_SWR, 1, 0x128 + so, 0);
-        SwrWr(VA_SWR, 1, 0x120 + so, 1);
+        if (Headset) {
+            TaWr(VA_SWR + 0x1124 + mo, 0);
+            TaWr(VA_SWR + 0x1224 + mo, 0x01000203); TaWr(VA_SWR + 0x1228 + mo, 0); TaWr(VA_SWR + 0x1234 + mo, 0);
+            SwrWr(VA_SWR, 1, 0x120 + so, 0);
+            SwrWr(VA_SWR, 1, 0x222 + so, 3);
+            SwrWr(VA_SWR, 1, 0x224 + so, 2);
+            SwrWr(VA_SWR, 1, 0x225 + so, 0);
+            SwrWr(VA_SWR, 1, 0x228 + so, 0);
+            SwrWr(VA_SWR, 1, 0x220 + so, 1);
+        } else {
+            TaWr(VA_SWR + 0x1224 + mo, 0);
+            TaWr(VA_SWR + 0x1124 + mo, 0x01000103); TaWr(VA_SWR + 0x1128 + mo, 0); TaWr(VA_SWR + 0x1134 + mo, 0);
+            SwrWr(VA_SWR, 1, 0x220 + so, 0);
+            SwrWr(VA_SWR, 1, 0x122 + so, 3);
+            SwrWr(VA_SWR, 1, 0x124 + so, 1);
+            SwrWr(VA_SWR, 1, 0x125 + so, 0);
+            SwrWr(VA_SWR, 1, 0x128 + so, 0);
+            SwrWr(VA_SWR, 1, 0x120 + so, 1);
+        }
         TaWr(VA_SWR + 0x101C + mo, 0x5000F);
         TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | (0x60u + so));
         TaSleep(5);
-        TaWr(TX_MACRO + 0x104, 1); TaWr(TX_MACRO + 0x100, 1);       /* DEC0 <- SWR_MIC0 */
+        TaWr(TX_MACRO + 0x104, 1);
+        TaWr(TX_MACRO + 0x100, Headset ? 5 : 1);                    /* DEC0 <- SWR_MIC4 (5) or SWR_MIC0 (1) */
         TaWr(TX_MACRO + 0x42C, 0x0A);
         TaWr(TX_MACRO + 0x400, 0x14);
         MicPath(FALSE);
         TaWr(TX_MACRO + 0x404, 0x30);                               /* high pass 75 Hz */
         TaWr(TX_MACRO + 0x418, 2); TaWr(TX_MACRO + 0x418, 1);       /* bit 0 must stay set, else the output is held at 0 */
         TaSleep(6);
-        TaWr(TX_MACRO + 0x40C, (ULONG)g_MicDb & 0xFF);
+        TaWr(TX_MACRO + 0x40C, (ULONG)(Headset ? g_HsMicDb : g_MicDb) & 0xFF);
         return;
     }
     if (!g_MicCodecOn) {
@@ -836,7 +869,9 @@ static VOID MicCodec(BOOLEAN On)
     mo = 0x40 * bank;
     so = 0x10 * bank;
     TaWr(VA_SWR + 0x1124 + mo, 0);
+    TaWr(VA_SWR + 0x1224 + mo, 0);
     SwrWr(VA_SWR, 1, 0x120 + so, 0);
+    SwrWr(VA_SWR, 1, 0x220 + so, 0);
     TaWr(VA_SWR + 0x101C + mo, 0x5000F);
     TaWr(VA_SWR + 0x300, (0x0Fu << 24) | (15u << 20) | (15u << 16) | (0x60u + so));
     TaSleep(5);
@@ -866,10 +901,10 @@ static VOID MicClose(VOID)
         (VOID)TaApr(SVC_AFE, 0, 0, AFE_PORT_STOP, &port, 1, NULL, NULL, 0, 1000);
         g_MicPortOn = FALSE;
     }
-    MicCodec(FALSE);
+    MicCodec(FALSE, FALSE);
 }
 
-NTSTATUS HwMicPrepare(PHYSICAL_ADDRESS RingPa, ULONG RingBytes)
+NTSTATUS HwMicPrepare(PVOID Owner, BOOLEAN Headset, PHYSICAL_ADDRESS RingPa, ULONG RingBytes)
 {
     ULONG dw[4], port = AFE_PORT_TX3;
     PHYSICAL_ADDRESS lo, hi, bound;
@@ -891,8 +926,9 @@ NTSTATUS HwMicPrepare(PHYSICAL_ADDRESS RingPa, ULONG RingBytes)
     }
     if (NT_SUCCESS(status)) {
         MicClose();
+        g_MicOwner = Owner;
         RtlZeroMemory(g_MicPosVa, PAGE_SIZE);
-        MicCodec(TRUE);
+        MicCodec(TRUE, Headset);
         step = "port config";
         dw[0] = 1; dw[1] = 48000; dw[2] = 16; dw[3] = 1 | (1u << 16);       /* one channel, DEC0 */
         status = AfeParam(AFE_PORT_TX3, 0x0001020C, 0x000102B8, dw, 4);
@@ -911,22 +947,23 @@ NTSTATUS HwMicPrepare(PHYSICAL_ADDRESS RingPa, ULONG RingBytes)
         step = "device open / routing";
         status = AdmOpen(AFE_PORT_TX3, ASM_PORT_MIC, TRUE, 1, 48000, &g_MicCopp);
     }
-    LogPrint("mic prepare: ring %llx + %x: %08x at %s\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes, status,
-             NT_SUCCESS(status) ? "end" : step);
+    LogPrint("%s prepare: ring %llx + %x: %08x at %s\r\n", Headset ? "hsmic" : "mic",
+             (ULONGLONG)RingPa.QuadPart, RingBytes, status, NT_SUCCESS(status) ? "end" : step);
     if (!NT_SUCCESS(status)) {
         MicClose();
+        g_MicOwner = NULL;
     }
     Unlock();
     return status;
 }
 
-NTSTATUS HwMicRun(VOID)
+NTSTATUS HwMicRun(PVOID Owner)
 {
     static const ULONG now[3] = { 0, 0, 0 };
     NTSTATUS status = STATUS_DEVICE_NOT_READY;
 
     Lock();
-    if (g_MicAsmOpen && g_MicCopp >= 0) {
+    if (g_MicOwner == Owner && g_MicAsmOpen && g_MicCopp >= 0) {
         status = TaApr(SVC_ASM, ASM_PORT_MIC, ASM_PORT_MIC, ASM_RUN_V2, now, 3, NULL, NULL, 0, 1000);
         if (NT_SUCCESS(status)) {
             TaSleep(60);                        /* the filter settles while muted, else recordings start with a thump */
@@ -934,15 +971,16 @@ NTSTATUS HwMicRun(VOID)
             MicPath(TRUE);
         }
     }
-    LogPrint("mic hw run: %08x, gain %d dB%s\r\n", status, g_MicDb, g_MicMute ? " (muted)" : "");
+    LogPrint("%s hw run: %08x, gain %d dB%s\r\n", g_MicHeadset ? "hsmic" : "mic", status,
+             g_MicHeadset ? g_HsMicDb : g_MicDb, (g_MicHeadset ? g_HsMicMute : g_MicMute) ? " (muted)" : "");
     Unlock();
     return status;
 }
 
-VOID HwMicPause(VOID)
+VOID HwMicPause(PVOID Owner)
 {
     Lock();
-    if (g_MicRunning) {
+    if (g_MicOwner == Owner && g_MicRunning) {
         g_MicRunning = FALSE;
         MicPath(FALSE);
         (VOID)TaApr(SVC_ASM, ASM_PORT_MIC, ASM_PORT_MIC, ASM_PAUSE, NULL, 0, NULL, NULL, 0, 1000);
@@ -950,17 +988,20 @@ VOID HwMicPause(VOID)
     Unlock();
 }
 
-VOID HwMicRelease(VOID)
+VOID HwMicRelease(PVOID Owner)
 {
     Lock();
-    MicClose();
-    LogPrint("mic off\r\n");
+    if (g_MicOwner == Owner) {
+        MicClose();
+        g_MicOwner = NULL;
+        LogPrint("%s off\r\n", g_MicHeadset ? "hsmic" : "mic");
+    }
     Unlock();
 }
 
-BOOLEAN HwMicPosition(ULONG *ByteIndex)
+BOOLEAN HwMicPosition(PVOID Owner, ULONG *ByteIndex)
 {
-    if (!g_MicRunning || g_MicPosVa == NULL) {
+    if (!g_MicRunning || g_MicOwner != Owner || g_MicPosVa == NULL) {
         *ByteIndex = 0;
         return FALSE;
     }
@@ -1044,6 +1085,9 @@ static VOID JackThread(PVOID Context)
                     LogPrint("jack: headphones %s (3019=%02x)\r\n", plugged ? "plugged" : "unplugged", val);
                     if (ctx->HphJack != NULL) {
                         AcxJackChangeStateNotification(ctx->HphJack);
+                    }
+                    if (ctx->HsMicJack != NULL) {
+                        AcxJackChangeStateNotification(ctx->HsMicJack);
                     }
                 }
             }
