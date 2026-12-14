@@ -49,6 +49,7 @@ grep -q SpesBootGraphicsLib Platforms/Xiaomi/spesPkg/spes.dsc ||
 A=Silicium-ACPI/Platforms/Xiaomi/spes
 [ -f $A/DSDT.aml.orig ] || cp $A/DSDT.aml $A/DSDT.aml.orig
 cp "$HERE/acpi/spes-DSDT-xhci.aml" $A/DSDT.aml             # URS0 -> plain PNP0D10 XHCI, GPU0 (GPUE switch)
+sed -i '/Common\/SSDT\.aml/d' $A/AcpiTables.inf            # drop dummy ACPI\SSDE device
 
 # DXE.inc / APRIORI.inc must have the Qualcomm USB DXEs enabled (upstream default; do NOT use mu-nousb.diff)
 if grep -q '^#NOUSB' Platforms/Xiaomi/spesPkg/Include/DXE.inc; then
