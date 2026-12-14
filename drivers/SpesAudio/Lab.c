@@ -16,16 +16,21 @@
 #define TX_SLOTS 16
 #define QRTR_RX_SLOTS 32
 #define QRTR_TX_SLOTS 8
+#define FRPC_RX_SLOTS 32
+#define FRPC_TX_SLOTS 16
 #define BUF_MAX  8
 
 typedef struct { UINT32 Len; UINT8 Data[TAUDIO_GPR_MAX]; } SLOT;
 typedef struct { TAUDIO_QRTR_HDR Hdr; UINT8 Data[TAUDIO_QRTR_MAX]; } QSLOT;
+typedef struct { UINT32 Len; UINT8 Data[TAUDIO_FASTRPC_MAX]; } FSLOT;
 
 STATIC KSPIN_LOCK mLock;
 STATIC SLOT     *mRx, *mTx;                  /* rings, nonpaged pool */
 STATIC QSLOT    *mQRx, *mQTx;
+STATIC FSLOT    *mFRx, *mFTx;
 STATIC UINT32    mRxHead, mRxTail, mTxHead, mTxTail, mRxDropped;
 STATIC UINT32    mQRxHead, mQRxTail, mQTxHead, mQTxTail;
+STATIC UINT32    mFRxHead, mFRxTail, mFTxHead, mFTxTail;
 STATIC struct { UINT8 *Va; UINT64 Pa; UINT32 Size; } mBuf[BUF_MAX];
 STATIC BOOLEAN   mInit;
 
@@ -39,7 +44,32 @@ VOID LabInit(VOID)
   mTx  = AllocateZeroPool (sizeof (SLOT) * TX_SLOTS);
   mQRx = AllocateZeroPool (sizeof (QSLOT) * QRTR_RX_SLOTS);
   mQTx = AllocateZeroPool (sizeof (QSLOT) * QRTR_TX_SLOTS);
-  mInit = (mRx != NULL && mTx != NULL && mQRx != NULL && mQTx != NULL);
+  mFRx = AllocateZeroPool (sizeof (FSLOT) * FRPC_RX_SLOTS);
+  mFTx = AllocateZeroPool (sizeof (FSLOT) * FRPC_TX_SLOTS);
+  mInit = (mRx != NULL && mTx != NULL && mQRx != NULL && mQTx != NULL && mFRx != NULL && mFTx != NULL);
+}
+
+/* polling thread: a FastRPC GLINK packet arrived */
+STATIC VOID LabFastrpcRx(CONST UINT8 *Data, UINT32 Len)
+{
+  KIRQL irql;
+
+  if (!mInit) {
+    return;
+  }
+  KeAcquireSpinLock (&mLock, &irql);
+  if (mFRxTail - mFRxHead < FRPC_RX_SLOTS) {
+    FSLOT *s = &mFRx[mFRxTail % FRPC_RX_SLOTS];
+    s->Len = MIN (Len, TAUDIO_FASTRPC_MAX);
+    CopyMem (s->Data, Data, s->Len);
+    mFRxTail++;
+  }
+  KeReleaseSpinLock (&mLock, irql);
+}
+
+VOID LabFastrpcInit(VOID)
+{
+  GlinkRegister ("fastrpcglink-apps-dsp", LabFastrpcRx, FALSE);
 }
 
 /* polling thread: a GPR packet arrived */
@@ -89,6 +119,7 @@ VOID LabPoll(VOID)
 {
   STATIC UINT8 pkt[TAUDIO_GPR_MAX];
   STATIC QSLOT qpkt;
+  STATIC UINT8 fpkt[TAUDIO_FASTRPC_MAX];
   UINT32 len;
   KIRQL irql;
 
@@ -114,6 +145,18 @@ VOID LabPoll(VOID)
     mQTxHead++;
     KeReleaseSpinLock (&mLock, irql);
     QrtrSendData (qpkt.Hdr.SrcPort, qpkt.Hdr.DstNode, qpkt.Hdr.DstPort, qpkt.Data, qpkt.Hdr.Len);
+  }
+  while (mInit && GlinkChanUp ("fastrpcglink-apps-dsp")) {
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mFTxHead == mFTxTail) {
+      KeReleaseSpinLock (&mLock, irql);
+      break;
+    }
+    len = mFTx[mFTxHead % FRPC_TX_SLOTS].Len;
+    CopyMem (fpkt, mFTx[mFTxHead % FRPC_TX_SLOTS].Data, len);
+    mFTxHead++;
+    KeReleaseSpinLock (&mLock, irql);
+    GlinkSend ("fastrpcglink-apps-dsp", fpkt, len);
   }
 }
 
@@ -215,7 +258,9 @@ STATIC NTSTATUS DoBuf(TAUDIO_BUF *B, UINT8 *Data, UINT32 DataMax, UINT32 *DataOu
     }
     if (B->Op == 1) {
       CopyMem (mBuf[B->Id].Va + B->Offset, Data, n);
+      MemoryFence ();
     } else {
+      MemoryFence ();
       CopyMem (Data, mBuf[B->Id].Va + B->Offset, n);
       *DataOut = n;
     }
@@ -432,6 +477,34 @@ NTSTATUS LabIoctl(ULONG Code, VOID *Buf, UINT32 InLen, UINT32 OutLen, UINT32 *In
         }
         *Info = need;
         mQRxHead++;
+      }
+    }
+    KeReleaseSpinLock (&mLock, irql);
+    break;
+  case IOCTL_TAUDIO_FASTRPC_SEND:
+    if (InLen < 12 || InLen > TAUDIO_FASTRPC_MAX) {
+      return STATUS_INVALID_PARAMETER;
+    }
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mFTxTail - mFTxHead >= FRPC_TX_SLOTS) {
+      st = STATUS_DEVICE_BUSY;
+    } else {
+      mFTx[mFTxTail % FRPC_TX_SLOTS].Len = InLen;
+      CopyMem (mFTx[mFTxTail % FRPC_TX_SLOTS].Data, Buf, InLen);
+      mFTxTail++;
+    }
+    KeReleaseSpinLock (&mLock, irql);
+    break;
+  case IOCTL_TAUDIO_FASTRPC_RECV:
+    KeAcquireSpinLock (&mLock, &irql);
+    if (mFRxHead != mFRxTail) {
+      FSLOT *s = &mFRx[mFRxHead % FRPC_RX_SLOTS];
+      if (OutLen < s->Len) {
+        st = STATUS_BUFFER_TOO_SMALL;
+      } else {
+        CopyMem (Buf, s->Data, s->Len);
+        *Info = s->Len;
+        mFRxHead++;
       }
     }
     KeReleaseSpinLock (&mLock, irql);

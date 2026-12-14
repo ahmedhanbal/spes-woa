@@ -84,6 +84,7 @@ VOID           GprSendRaw(CONST VOID *Pkt, UINT32 Len);
 
 /* Lab.c: user-mode lab interface (taudio_ioctl.h) */
 VOID           LabInit(VOID);
+VOID           LabFastrpcInit(VOID);
 VOID           LabGprRx(CONST UINT8 *Data, UINT32 Len);
 VOID           LabQrtrRx(UINT32 SrcNode, UINT32 SrcPort, UINT32 DstPort, CONST UINT8 *Data, UINT32 Len);
 VOID           LabPoll(VOID);

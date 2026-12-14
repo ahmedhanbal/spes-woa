@@ -22,9 +22,12 @@
 #define IOCTL_TAUDIO_QRTR_LIST TAUDIO_IOCTL (8)   /* out: TAUDIO_QRTR_LIST */
 #define IOCTL_TAUDIO_QRTR_SEND TAUDIO_IOCTL (9)   /* in: TAUDIO_QRTR_HDR + payload */
 #define IOCTL_TAUDIO_QRTR_RECV TAUDIO_IOCTL (10)  /* out: TAUDIO_QRTR_HDR + payload, 0 bytes if none */
+#define IOCTL_TAUDIO_FASTRPC_SEND TAUDIO_IOCTL (11) /* in: raw fastrpcglink-apps-dsp packet */
+#define IOCTL_TAUDIO_FASTRPC_RECV TAUDIO_IOCTL (12) /* out: oldest received packet, 0 bytes if none */
 
 #define TAUDIO_GPR_MAX       4096
 #define TAUDIO_QRTR_MAX      6144
+#define TAUDIO_FASTRPC_MAX   256
 
 typedef struct {
   unsigned int AdspState;      /* SMP2P slave-kernel bits, 0 if not booted */

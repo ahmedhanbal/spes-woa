@@ -508,6 +508,7 @@ EFI_STATUS AdspBoot(VOID)
   GlinkInit (part);
   QrtrInit ();
   GprInit ();
+  LabFastrpcInit ();
   LogSetLazy (TRUE);
   while (!gModemStop) {
     BOOLEAN busy = GlinkPoll ();
