@@ -5,7 +5,7 @@ Order inside a section = planned order. "Works" means it was tried on the phone.
 ## Works
 
 Boot menu and start without a PC, display, touch, GPU desktop at 600 MHz, CPU at stock speeds, Wi-Fi, battery level, volume
-buttons, stereo speakers, microphone, screenshot button, restart into Android or OrangeFox.
+buttons, stereo speakers, headphone jack (output and plug detection), microphone, screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
 
@@ -17,7 +17,7 @@ buttons, stereo speakers, microphone, screenshot button, restart into Android or
 ## Next
 
 - [x] Microphone (main one)
-- [ ] Headphone jack: output, then plug detection
+- [x] Headphone jack: output, then plug detection
 - [ ] Second microphone, for less background noise
 - [ ] GPU above 600 MHz: 785, 1025, 1114 MHz, one step at a time, with a stability test each
 - [ ] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build

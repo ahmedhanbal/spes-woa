@@ -181,3 +181,18 @@ Storage and boot:
 - In TX_PATH_SEC2 (0x418) bit 0 must be set, otherwise the decimator output is held at 0.
 - Windows endpoint: SpesSpeaker v1.4, `mic.c` (ACX capture circuit "Microphone0"). ADC gain 30 dB plus 12 dB digital by default; the
   Windows level slider covers -30..+24 dB. Very loud sounds reach full scale at the default.
+
+## 14. Headphone jack [measured 2026-12-14, SpesSpeaker v1.5]
+
+- `fsa4480@42` is disabled in `spes.dts`; the 3.5 mm jack is wired directly to WCD937x (`EFUSE_REG_16` 0x34C0 = 0x01).
+- Playback path: AFE port 0xB032 channels RX2/RX3 -> RX macro INT0 (left) and INT1 (right), `CLSH_DSM_OUT`, `CLSH_HPH_V_PA` 0x1C,
+  `COMP_LUT` bypass 0x80 -> SoundWire RX master port 1 / slave port 0 with `ch_mask = 3` (HPH_L + HPH_R, lane 1; speaker mode keeps
+  INT1 off on ch 1 so no bank switch is needed) -> WCD937x CLS_AB (`ANA_HPH` 0x3009: RDAC 0x3C -> PA 0xFC), manual 0 dB analog gain
+  (`HPH_L_EN`/`HPH_R_EN` 0xA0), digital volume via `RX0`/`RX1_VOL_CTL`. Data flows (INT0/INT1 clocked muted 0x34) before HPH PA enable;
+  external speaker amps and EAR PA are off during headphone playback and restored when switching back to speakers.
+- Mechanical plug detection (MBHC, `qcom,msm-mbhc-hphl-swh = 1`, `gnd-swh = 1`): `0x31B1=0x08` (2 uA pull-up), `0x3121=0x01` (moisture
+  off), `0x3014=0xBD`, `0x3122=0xE6` (96 ms debounce), `0x3015=0x09` (MBHC bias), `0x3120=0x82` (MBHC clk). `WCD937X_ANA_MBHC_RESULT_3`
+  (0x3019) bit 4 (`SWCH_LEVEL_REMOVE`) reads `0` when plugged and `1` (0x10) when unplugged.
+- Windows endpoint: SpesSpeaker v1.5 adds ACX render circuit `"Headphone0"` (`KSNODETYPE_HEADPHONES`, `AcxConnType3Point5mm`,
+  `AcxPortConnJack`, `AcxJackConfigJackDetection`), polled every 250 ms and notified via `AcxJackChangeStateNotification`. Windows
+  automatically switches between Speakers and Headphones with independent volume levels.
