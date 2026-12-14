@@ -713,6 +713,7 @@ static NTSTATUS APIENTRY TgDestroyAllocation(const HANDLE hAdapter, const DXGKAR
 static NTSTATUS APIENTRY TgDescribeAllocation(const HANDLE hAdapter, DXGKARG_DESCRIBEALLOCATION *A)
 {
     TGPU_ALLOCATION *al = (TGPU_ALLOCATION *)A->hAllocation;
+    static ULONG count;
 
     UNREFERENCED_PARAMETER(hAdapter);
     A->Width = al->Desc.width;
@@ -723,7 +724,10 @@ static NTSTATUS APIENTRY TgDescribeAllocation(const HANDLE hAdapter, DXGKARG_DES
     A->RefreshRate.Numerator = 60;
     A->RefreshRate.Denominator = 1;
     A->PrivateDriverFormatAttribute = 0;
-    A->Rotation = D3DDDI_ROTATION_IDENTITY;
+    A->Rotation = (al->Desc.flags & SPESGPU_ALLOC_F_PRIMARY) ? (D3DDDI_ROTATION)DispGetRotation() : D3DDDI_ROTATION_IDENTITY;
+    if ((al->Desc.flags & SPESGPU_ALLOC_F_PRIMARY) && ++count <= 40) {
+        LogPrint("DescribeAllocation %p: %ux%u fmt %u rot %u\n", al, A->Width, A->Height, A->Format, A->Rotation);
+    }
     return STATUS_SUCCESS;
 }
 
