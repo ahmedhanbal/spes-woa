@@ -81,6 +81,8 @@ typedef struct _DEVICE_CONTEXT {
 
     /* Firmware/init info */
     BOOLEAN          BtReady;
+    BOOLEAN          IsWcn3950;
+    ULONG            SocId;
     ULONG            SocVersion;
     UCHAR            RomVer;
     ULONG            OperBaud;

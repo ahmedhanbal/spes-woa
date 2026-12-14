@@ -128,7 +128,7 @@ static NTSTATUS QcaSendPowerPulse(PGENI_UART U, UCHAR PulseByte)
     return st;
 }
 
-static NTSTATUS QcaReadSocVersion(PGENI_UART U, PULONG OutSocVer, PUCHAR OutRomVer)
+static NTSTATUS QcaReadSocVersion(PGENI_UART U, PULONG OutSocId, PULONG OutSocVer, PUCHAR OutRomVer)
 {
     UCHAR cmd = EDL_PATCH_VER_REQ_CMD;
     UCHAR data[32];
@@ -153,9 +153,11 @@ static NTSTATUS QcaReadSocVersion(PGENI_UART U, PULONG OutSocVer, PUCHAR OutRomV
         ULONG socVer  = (socId << 16) | (ULONG)romV;
         UCHAR romByte = (UCHAR)(((socVer & 0x00000F00u) >> 4) | (socVer & 0x0000000Fu));
 
-        LogPrint("QCA WCN3990: Product=0x%08x Patch=0x%04x ROM=0x%04x SoC=0x%08x -> soc_ver=0x%08x rom_ver=0x%02x\n",
+        LogPrint("QCA %s: Product=0x%08x Patch=0x%04x ROM=0x%04x SoC=0x%08x -> soc_ver=0x%08x rom_ver=0x%02x\n",
+                 ((socId >> 16) == 0x4007u) ? "WCN3950" : "WCN3990",
                  prodId, patchV, romV, socId, socVer, romByte);
 
+        *OutSocId  = socId;
         *OutSocVer = socVer;
         *OutRomVer = romByte;
     }
@@ -190,8 +192,8 @@ static NTSTATUS QcaChangeBaud(PGENI_UART U, ULONG Baud, UCHAR QcaBaudCode)
     return STATUS_SUCCESS;
 }
 
-/* Patch NVM tags in place (handles both raw type=2 and enclosing type=4 merged NVM files like crnv21.bin) */
-static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode)
+/* Patch NVM tags in place (handles both raw type=2 and enclosing type=4 merged NVM files) */
+static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode, BOOLEAN IsWcn3950)
 {
     ULONG off = 0, tl, type, length, idx;
     /* Locally administered BT MAC matching SpesWifi 02:53:50:45:53:11 -> 02:53:50:45:53:12 (LSB first) */
@@ -229,14 +231,16 @@ static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode)
             RtlCopyMemory(tdata, bdaddr, 6);
             LogPrint("QCA NVM: patched BD_ADDR -> 02:53:50:45:53:12\n");
         } else if (tagId == EDL_TAG_ID_HCI && tagLen >= 3) {
-            /* Disable IBS (bit 7 = 0x80) so pure H4 runs without sleep tokens, and set operating baud */
-            UCHAR old0 = tdata[0], old2 = tdata[2];
+            /* Disable IBS (bit 7 = 0x80) so pure H4 runs without sleep tokens, and set operating baud.
+               Mainline btqca.c: WCN3950 uses data[1] for baud, WCN3990 uses data[2]. */
+            ULONG baudIdx = IsWcn3950 ? 1u : 2u;
+            UCHAR old0 = tdata[0], oldB = tdata[baudIdx];
             tdata[0] &= 0x7Fu;
-            tdata[2] = BaudCode;
-            LogPrint("QCA NVM: patched TAG 17 HCI [0]: %02x->%02x, [2] baud: %u->%u\n",
-                     old0, tdata[0], old2, tdata[2]);
+            tdata[baudIdx] = BaudCode;
+            LogPrint("QCA NVM: patched TAG 17 HCI [0]: %02x->%02x, [%u] baud: %u->%u\n",
+                     old0, tdata[0], baudIdx, oldB, tdata[baudIdx]);
         } else if (tagId == EDL_TAG_ID_DEEP_SLEEP && tagLen >= 1) {
-            /* Disable deep sleep (bit 0) so WCN3990 stays responsive without IBS wake pulses */
+            /* Disable deep sleep (bit 0) so controller stays responsive without IBS wake pulses */
             UCHAR old0 = tdata[0];
             tdata[0] &= 0xFEu;
             LogPrint("QCA NVM: patched TAG 27 DEEP_SLEEP: %02x->%02x\n", old0, tdata[0]);
@@ -245,7 +249,7 @@ static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode)
     }
 }
 
-static NTSTATUS QcaDownloadTlvFile(PGENI_UART U, PCWSTR Path, BOOLEAN IsPatch, UCHAR BaudCode)
+static NTSTATUS QcaDownloadTlvFile(PGENI_UART U, PCWSTR Path, BOOLEAN IsPatch, UCHAR BaudCode, BOOLEAN IsWcn3950)
 {
     PUCHAR data = NULL;
     ULONG size = 0;
@@ -264,7 +268,7 @@ static NTSTATUS QcaDownloadTlvFile(PGENI_UART U, PCWSTR Path, BOOLEAN IsPatch, U
         dnldMode = data[4 + 10];
         LogPrint("QCA: downloading patch %ws (%u bytes, dnld_mode=%u)\n", Path, size, dnldMode);
     } else {
-        QcaPatchNvm(data, size, BaudCode);
+        QcaPatchNvm(data, size, BaudCode, IsWcn3950);
         dnldMode = QCA_SKIP_EVT_NONE;
         LogPrint("QCA: downloading NVM %ws (%u bytes)\n", Path, size);
     }
@@ -372,8 +376,8 @@ NTSTATUS QcaWcn3990Init(PDEVICE_CONTEXT Ctx)
     UartFlushRx(u);
     UartSetFlowCtrl(u, TRUE);
 
-    /* Step 3: Read WCN3990 SoC/ROM version at 115200 */
-    st = QcaReadSocVersion(u, &Ctx->SocVersion, &Ctx->RomVer);
+    /* Step 3: Read SoC/ROM version at 115200 */
+    st = QcaReadSocVersion(u, &Ctx->SocId, &Ctx->SocVersion, &Ctx->RomVer);
     if (!NT_SUCCESS(st)) {
         /* Retry once with a fresh 0xFC pulse in case chip was mid-transition */
         LogPrint("QCA: retrying power-on pulse + version read...\n");
@@ -381,13 +385,14 @@ NTSTATUS QcaWcn3990Init(PDEVICE_CONTEXT Ctx)
         UartSleepMs(150);
         UartFlushRx(u);
         UartSetFlowCtrl(u, TRUE);
-        st = QcaReadSocVersion(u, &Ctx->SocVersion, &Ctx->RomVer);
+        st = QcaReadSocVersion(u, &Ctx->SocId, &Ctx->SocVersion, &Ctx->RomVer);
         if (!NT_SUCCESS(st)) {
             return st;
         }
     }
+    Ctx->IsWcn3950 = ((Ctx->SocId >> 16) == 0x4007u);
 
-    /* Step 4: Bump baud rate to 3 Mbps before downloading 220 KB firmware */
+    /* Step 4: Bump baud rate to 3 Mbps before downloading firmware */
     if (operBaud != 115200) {
         st = QcaChangeBaud(u, operBaud, operCode);
         if (!NT_SUCCESS(st)) {
@@ -399,20 +404,37 @@ NTSTATUS QcaWcn3990Init(PDEVICE_CONTEXT Ctx)
     }
     Ctx->OperBaud = operBaud;
 
-    /* Step 5: Download rampatch crbtfw<rom_ver>.tlv + NVM crnv<rom_ver>.bin */
-    RtlStringCbPrintfW(patchPath, sizeof(patchPath), L"\\??\\C:\\spes\\fw\\bt\\crbtfw%02x.tlv", Ctx->RomVer);
-    RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   L"\\??\\C:\\spes\\fw\\bt\\crnv%02x.bin",   Ctx->RomVer);
+    /* Step 5: Download rampatch + NVM (WCN3950 uses cmbtfw/cmnv, WCN3990 uses crbtfw/crnv) */
+    if (Ctx->IsWcn3950) {
+        RtlStringCbPrintfW(patchPath, sizeof(patchPath), L"\\??\\C:\\spes\\fw\\bt\\cmbtfw%02x.tlv", Ctx->RomVer);
+        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   L"\\??\\C:\\spes\\fw\\bt\\cmnv%02x.bin",   Ctx->RomVer);
+    } else {
+        RtlStringCbPrintfW(patchPath, sizeof(patchPath), L"\\??\\C:\\spes\\fw\\bt\\crbtfw%02x.tlv", Ctx->RomVer);
+        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   L"\\??\\C:\\spes\\fw\\bt\\crnv%02x.bin",   Ctx->RomVer);
+    }
 
-    st = QcaDownloadTlvFile(u, patchPath, TRUE, operCode);
+    st = QcaDownloadTlvFile(u, patchPath, TRUE, operCode, Ctx->IsWcn3950);
     if (!NT_SUCCESS(st)) {
         return st;
     }
 
     UartSleepMs(15);
 
-    st = QcaDownloadTlvFile(u, nvmPath, FALSE, operCode);
+    st = QcaDownloadTlvFile(u, nvmPath, FALSE, operCode, Ctx->IsWcn3950);
     if (!NT_SUCCESS(st)) {
         return st;
+    }
+
+    /* WCN3950: disable SoC debug logging (btqca.c qca_disable_soc_logging: 0xFC17 {0x14, 0x00}) */
+    if (Ctx->IsWcn3950) {
+        UCHAR logCmd[2] = { 0x14, 0x00 };
+        UCHAR evt, plen, buf[32];
+        if (NT_SUCCESS(QcaSendHciCmd(u, 0xFC17, logCmd, sizeof(logCmd)))) {
+            if (QcaReadHciEvent(u, &evt, buf, &plen, 1000)) {
+                LogPrint("QCA: disable_soc_logging evt=0x%02x len=%u st=0x%02x\n",
+                         evt, plen, (plen >= 4) ? buf[3] : 0xFF);
+            }
+        }
     }
 
     /* Step 6: HCI_RESET to activate downloaded firmware + NVM */
