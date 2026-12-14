@@ -15,7 +15,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBt v0.2 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport) ====\n");
+    LogPrint("==== SpesBt v0.3 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesBtEvtDeviceAdd);
     config.EvtDriverUnload = SpesBtEvtDriverUnload;

@@ -227,18 +227,25 @@ NTSTATUS BthxInitQueues(PDEVICE_CONTEXT Ctx)
     st = WdfSpinLockCreate(&attrs, &Ctx->RxLock);
     if (!NT_SUCCESS(st)) return st;
 
-    /* Default parallel queue on FDO receives forwarded BTHX IOCTLs from PDO */
+    /* Default parallel queue on FDO receives forwarded BTHX IOCTLs from PDO.
+       MUST be PowerManaged = WdfFalse: BthMini sends GET_VERSION / QUERY_CAPABILITIES before D0!
+       ExecutionLevel = WdfExecutionLevelPassive ensures TxMutex & LogPrint are always IRQL-safe. */
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qcfg, WdfIoQueueDispatchParallel);
+    qcfg.PowerManaged = WdfFalse;
     qcfg.EvtIoDeviceControl = BthxEvtIoDeviceControl;
-    st = WdfIoQueueCreate(Ctx->Device, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, NULL);
+    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+    attrs.ExecutionLevel = WdfExecutionLevelPassive;
+    st = WdfIoQueueCreate(Ctx->Device, &qcfg, &attrs, NULL);
     if (!NT_SUCCESS(st)) return st;
 
     /* Manual queues hold pending IOCTL_BTHX_READ_HCI requests (WDF handles cancellation) */
     WDF_IO_QUEUE_CONFIG_INIT(&qcfg, WdfIoQueueDispatchManual);
+    qcfg.PowerManaged = WdfFalse;
     st = WdfIoQueueCreate(Ctx->Device, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, &Ctx->ReadEventQueue);
     if (!NT_SUCCESS(st)) return st;
 
     WDF_IO_QUEUE_CONFIG_INIT(&qcfg, WdfIoQueueDispatchManual);
+    qcfg.PowerManaged = WdfFalse;
     st = WdfIoQueueCreate(Ctx->Device, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, &Ctx->ReadDataQueue);
     if (!NT_SUCCESS(st)) return st;
 
@@ -506,7 +513,10 @@ NTSTATUS BthxCreateChildPdo(PDEVICE_CONTEXT Ctx)
     powCaps.DeviceState[PowerSystemShutdown] = PowerDeviceD3;
     WdfDeviceSetPowerCapabilities(pdo, &powCaps);
 
+    /* MUST be PowerManaged = WdfFalse (Microsoft serialhcibus pdo.c: BthMini sends
+       IOCTL_BTHX_GET_VERSION/QUERY_CAPABILITIES before entering D0; PowerManaged=WdfTrue deadlocks!) */
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qcfg, WdfIoQueueDispatchParallel);
+    qcfg.PowerManaged = WdfFalse;
     qcfg.EvtIoDeviceControl = PdoEvtIoDeviceControl;
     st = WdfIoQueueCreate(pdo, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, NULL);
     if (!NT_SUCCESS(st)) {
