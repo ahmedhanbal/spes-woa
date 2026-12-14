@@ -210,3 +210,15 @@ Storage and boot:
   `AcxPortConnJack`, `AcxJackConfigJackDetection`) and ACX capture circuit `"HeadsetMic0"` (`KSNODETYPE_HEADSET_MICROPHONE`), both
   polled every 250 ms and notified via `AcxJackChangeStateNotification`. Windows automatically switches playback and recording
   between built-in speakers/mic and wired headset on plug/unplug with independent volume levels.
+
+## 15. GPU clocks and RPM votes [measured 2026-12-14, SpesRpm v0.9 + SpesGpuW v0.46]
+
+- Stock `spes.dts` `gpu-opp-table` / `gpucc-khaje.c` OPPs (never 1260 MHz, which is topaz-only):
+  - 320 MHz (`0x40` LOW_SVS), 465 MHz (`0x80` SVS), 600 MHz (`0xc0` SVS_L1),
+  - 785 MHz (`0x100` NOM, `gpu_cc_pll0` L=41 alpha=0xE2AA),
+  - 1025 MHz (`0x180` TURBO, `gpu_cc_pll0` L=53 alpha=0x62AA),
+  - 1114.8 MHz (`0x1a0` TURBO_L1, `gpu_cc_pll0` L=58 alpha=0x1000).
+- `SpesRpm` (`C:\spes\rpm.gpu`) matches `spes.dts` `pm6125_s3_level` (`rwcx` id 0, `0x1a0` TURBO_L1, active + sleep) and DDR bus
+  vote (`clk2` id 0 = 3125732 kHz, clamped by RPM to top DDR level). Both acked cleanly on boot (`SpesRpm.log`).
+- Verified step by step on hardware: 785 MHz (up to 38 fps shown, 0 overruns/faults) and **1025 MHz** (up to 55 fps shown, 0
+  overruns/faults, `zap auth_and_reset: 0/0`). Running daily at `C:\spes\gpu.mhz = 1025` with `C:\spes\rpm.gpu`.

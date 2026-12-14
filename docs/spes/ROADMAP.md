@@ -4,7 +4,7 @@ Order inside a section = planned order. "Works" means it was tried on the phone.
 
 ## Works
 
-Boot menu and start without a PC, display, touch, GPU desktop at 600 MHz, CPU at stock speeds, Wi-Fi, battery level, volume
+Boot menu and start without a PC, display, touch, GPU desktop at 1025 MHz, CPU at stock speeds, Wi-Fi, battery level, volume
 buttons, stereo speakers, headphone jack (output, inline mic, and plug detection), dual-mic noise reduction (`AMIC1`+`AMIC3`), screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
@@ -19,7 +19,7 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Microphone (main one)
 - [x] Headphone jack: output, inline mic, plug detection
 - [x] Second microphone (`AMIC3`), for less background noise
-- [ ] GPU above 600 MHz: 785, 1025, 1114 MHz, one step at a time, with a stability test each
+- [x] GPU above 600 MHz: verified 785 and 1025 MHz with `rpm.gpu` (kept at 1025 MHz)
 - [ ] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
 - [ ] Sleep / display-off: screen off on idle or sleep (currently power button locks Windows, which is intended; monitor-off/standby needs GPU driver to survive display power-down)
 
