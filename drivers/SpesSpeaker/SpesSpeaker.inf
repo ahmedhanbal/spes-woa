@@ -70,6 +70,17 @@ HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
 ; 48 kHz 16-bit mono
 HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,FE,FF,01,00,80,BB,00,00,00,77,01,00,02,00,10,00,16,00,10,00,04,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
 
+[Spk_Device.I.Headphone]
+AddReg=Spk_Headphone.AddReg
+
+[Spk_Headphone.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%HeadphoneName%
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+; 48 kHz 16-bit stereo
+HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,FE,FF,02,00,80,BB,00,00,00,EE,02,00,04,00,10,00,16,00,10,00,03,00,00,00,01,00,00,00,00,00,10,00,80,00,00,AA,00,38,9B,71
+
 [Spk_Device.NT.Interfaces]
 AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_Microphone%, Spk_Device.I.Microphone
 AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_Microphone%, Spk_Device.I.Microphone
@@ -77,6 +88,9 @@ AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Microphone%, Spk_Device.I.Microphone
 AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_Speaker%, Spk_Device.I.Speaker
 AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_Speaker%, Spk_Device.I.Speaker
 AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Speaker%, Spk_Device.I.Speaker
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_Headphone%, Spk_Device.I.Headphone
+AddInterface=%KSCATEGORY_RENDER%,   %KSNAME_Headphone%, Spk_Device.I.Headphone
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_Headphone%, Spk_Device.I.Headphone
 
 [Strings]
 ProviderName = "spes-woa"
@@ -85,6 +99,8 @@ DiskId1 = "SpesSpeaker"
 DeviceDesc = "Redmi Note 11 Audio"
 SpeakerName = "Speaker"
 KSNAME_Speaker = "Speaker0"
+HeadphoneName = "Headphones"
+KSNAME_Headphone = "Headphone0"
 MicrophoneName = "Microphone"
 KSNAME_Microphone = "Microphone0"
 Proxy.CLSID         = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

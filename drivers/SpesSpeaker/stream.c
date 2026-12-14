@@ -31,6 +31,7 @@ typedef struct {
     PUCHAR         Pkt[SPK_PACKETS]; /* packet allocations (engine side) */
     PUCHAR         PktData[SPK_PACKETS];
     PMDL           Mdl[SPK_PACKETS];
+    BOOLEAN        Headphones;
     BOOLEAN        Running, Prepared, HwPos;
     ULONG          LastIndex;        /* last DSP read index (bytes in the ring) */
     ULONGLONG      Linear;           /* bytes consumed since run */
@@ -50,7 +51,7 @@ static VOID UpdatePosition(SPK_STREAM_CONTEXT *s, BOOLEAN Notify)
     if (!s->Running || ring == 0) {
         return;
     }
-    if (HwReadPosition(&idx) && idx < ring) {
+    if (HwReadPosition(s, &idx) && idx < ring) {
         s->HwPos = TRUE;
         delta = (idx + ring - s->LastIndex) % ring;
         s->Linear += delta;
@@ -242,8 +243,8 @@ static NTSTATUS SpkPrepare(ACXSTREAM Stream)
         return STATUS_INVALID_DEVICE_STATE;
     }
     ring.QuadPart = s->Pa.QuadPart;
-    status = HwStreamPrepare(s->Device, ring, SPK_SLOTS * s->PacketSize, s->Channels, s->Rate);
-    LogPrint("prepare: %u ch %u Hz, hw %08x\r\n", s->Channels, s->Rate, status);
+    status = HwStreamPrepare(s->Device, s, s->Headphones, ring, SPK_SLOTS * s->PacketSize, s->Channels, s->Rate);
+    LogPrint("prepare %s: %u ch %u Hz, hw %08x\r\n", s->Headphones ? "hph" : "spk", s->Channels, s->Rate, status);
     s->Prepared = TRUE;
     return STATUS_SUCCESS;                     /* without the DSP the stream still runs on the clock */
 }
@@ -254,10 +255,10 @@ static NTSTATUS SpkRelease(ACXSTREAM Stream)
     SPK_STREAM_CONTEXT *s = SpkGetStream(Stream);
 
     if (s->Prepared) {
-        HwStreamRelease(s->Device);
+        HwStreamRelease(s->Device, s);
         s->Prepared = FALSE;
     }
-    LogPrint("release\r\n");
+    LogPrint("release %s\r\n", s->Headphones ? "hph" : "spk");
     return STATUS_SUCCESS;
 }
 
@@ -279,7 +280,7 @@ static NTSTATUS SpkRun(ACXSTREAM Stream)
     CopyPacket(s, 0);
     CopyPacket(s, 1);
     KeReleaseSpinLock(&s->Lock, irql);
-    hw = HwStreamRun(s->Device);
+    hw = HwStreamRun(s->Device, s);
     KeAcquireSpinLock(&s->Lock, &irql);
     s->LastQpc = (ULONGLONG)KeQueryPerformanceCounter(&freq).QuadPart;
     s->QpcFreq = (ULONGLONG)freq.QuadPart;
@@ -290,8 +291,9 @@ static NTSTATUS SpkRun(ACXSTREAM Stream)
     WdfTimerStart(s->Timer, WDF_REL_TIMEOUT_IN_MS(SPK_TIMER_MS));
     {
         ULONG idx0 = 0;
-        BOOLEAN ok = HwReadPosition(&idx0);
-        LogPrint("run (hw %08x), dsp index at start %u (%u), base packet %u\r\n", hw, idx0, ok, s->RunBase);
+        BOOLEAN ok = HwReadPosition(s, &idx0);
+        LogPrint("run %s (hw %08x), dsp index at start %u (%u), base packet %u\r\n",
+                 s->Headphones ? "hph" : "spk", hw, idx0, ok, s->RunBase);
     }
     return STATUS_SUCCESS;
 }
@@ -307,15 +309,15 @@ static NTSTATUS SpkPause(ACXSTREAM Stream)
     UpdatePosition(s, FALSE);
     s->Running = FALSE;
     KeReleaseSpinLock(&s->Lock, irql);
-    (VOID)HwStreamPause(s->Device);
-    LogPrint("pause at %llu bytes, %u packets\r\n", s->Linear, s->PacketsDone);
+    (VOID)HwStreamPause(s->Device, s);
+    LogPrint("pause %s at %llu bytes, %u packets\r\n", s->Headphones ? "hph" : "spk", s->Linear, s->PacketsDone);
     return STATUS_SUCCESS;
 }
 
 /* ---------------- creation ---------------- */
 
 NTSTATUS SpkCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN Pin, PACXSTREAM_INIT StreamInit,
-                         ACXDATAFORMAT StreamFormat)
+                         ACXDATAFORMAT StreamFormat, BOOLEAN Headphones)
 {
     ACX_STREAM_CALLBACKS cb;
     ACX_RT_STREAM_CALLBACKS rt;
@@ -361,6 +363,7 @@ NTSTATUS SpkCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN Pin, PACXS
     RtlZeroMemory(s, sizeof(*s));
     s->Stream = stream;
     s->Device = Device;
+    s->Headphones = Headphones;
     KeInitializeSpinLock(&s->Lock);
     s->Channels = AcxDataFormatGetChannelsCount(StreamFormat);
     s->Rate = AcxDataFormatGetSampleRate(StreamFormat);

@@ -17,7 +17,7 @@
 #include <wdf.h>
 #include <acx.h>
 
-#define TSPK_VERSION   "v1.4 (spes: APR, aw87559, microphone)"
+#define TSPK_VERSION   "v1.5 (spes: APR, aw87559, mic, headphones)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */
@@ -26,18 +26,25 @@ VOID LogClose(VOID);
 VOID LogPrint(_In_z_ _Printf_format_string_ PCSTR Fmt, ...);
 
 /* ---- circuit.c ---- */
-NTSTATUS SpkCreateRenderCircuit(_In_ WDFDEVICE Device, _Out_ ACXCIRCUIT *Circuit);
+NTSTATUS SpkCreateRenderCircuit(_In_ WDFDEVICE Device, _In_ BOOLEAN Headphones, _Out_ ACXCIRCUIT *Circuit,
+                                _Out_opt_ ACXJACK *Jack);
 
 /* volume in 1/65536 dB as ACX wants it; the hardware takes whole dB */
 #define SPK_VOL_MIN    (-84L * 65536)
 #define SPK_VOL_MAX    (0L)
 #define SPK_VOL_STEP   (65536L)
 #define SPK_VOL_DEF    (-30L * 65536)
+#define HPH_VOL_DEF    (-30L * 65536)
 
 typedef struct {
     ACXCIRCUIT  Circuit;
     LONG        VolumeLevel;           /* 1/65536 dB */
     ULONG       Mute;
+    ACXCIRCUIT  HphCircuit;            /* Headphone0 (KSNODETYPE_HEADPHONES, 3.5 mm jack) */
+    ACXJACK     HphJack;               /* presence notified by MBHC poller in hw.c */
+    LONG        HphLevel;
+    ULONG       HphMute;
+    BOOLEAN     HphConnected;
     BOOLEAN     CodecUp;               /* codec bring-up done once (hw.c) */
     ACXCIRCUIT  MicCircuit;            /* NULL when it could not be created: the speakers work without it */
     LONG        MicLevel;
@@ -55,20 +62,24 @@ NTSTATUS MicCreateCircuit(_In_ WDFDEVICE Device, _Out_ ACXCIRCUIT *Circuit);
 
 /* ---- stream.c ---- */
 NTSTATUS SpkCreateStream(_In_ WDFDEVICE Device, _In_ ACXCIRCUIT Circuit, _In_ ACXPIN Pin,
-                         _In_ PACXSTREAM_INIT StreamInit, _In_ ACXDATAFORMAT StreamFormat);
+                         _In_ PACXSTREAM_INIT StreamInit, _In_ ACXDATAFORMAT StreamFormat,
+                         _In_ BOOLEAN Headphones);
 
-/* ---- hw.c: everything that touches the ADSP / codec (stubs until the hardware step) ---- */
-NTSTATUS HwStreamPrepare(_In_ WDFDEVICE Device, _In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes,
+/* ---- hw.c: everything that touches the ADSP / codec ---- */
+NTSTATUS HwStreamPrepare(_In_ WDFDEVICE Device, _In_ PVOID Owner, _In_ BOOLEAN Headphones,
+                         _In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes,
                          _In_ ULONG Channels, _In_ ULONG Rate);
-NTSTATUS HwStreamRun(_In_ WDFDEVICE Device);
-NTSTATUS HwStreamPause(_In_ WDFDEVICE Device);
-VOID     HwStreamRelease(_In_ WDFDEVICE Device);
-BOOLEAN  HwReadPosition(_Out_ ULONG *ByteIndex);   /* read index in the ring, FALSE if unknown */
+NTSTATUS HwStreamRun(_In_ WDFDEVICE Device, _In_ PVOID Owner);
+NTSTATUS HwStreamPause(_In_ WDFDEVICE Device, _In_ PVOID Owner);
+VOID     HwStreamRelease(_In_ WDFDEVICE Device, _In_ PVOID Owner);
+BOOLEAN  HwReadPosition(_In_ PVOID Owner, _Out_ ULONG *ByteIndex);   /* read index in the ring, FALSE if unknown */
 VOID     HwInit(VOID);
+VOID     HwJackStart(_In_ WDFDEVICE Device);
+VOID     HwJackStop(VOID);
 NTSTATUS HwMicPrepare(_In_ PHYSICAL_ADDRESS RingPa, _In_ ULONG RingBytes);
 NTSTATUS HwMicRun(VOID);
 VOID     HwMicPause(VOID);
 VOID     HwMicRelease(VOID);
 BOOLEAN  HwMicPosition(_Out_ ULONG *ByteIndex);    /* write index in the ring */
 VOID     HwMicSetVolume(_In_ LONG Level, _In_ BOOLEAN Mute);
-VOID     HwSetVolume(_In_ WDFDEVICE Device, _In_ LONG Level, _In_ BOOLEAN Mute);
+VOID     HwSetVolume(_In_ WDFDEVICE Device, _In_ BOOLEAN Headphones, _In_ LONG Level, _In_ BOOLEAN Mute);

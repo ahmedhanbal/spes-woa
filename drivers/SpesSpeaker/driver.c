@@ -73,9 +73,16 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ctx = SpkGetDevice(device);
     ctx->VolumeLevel = SPK_VOL_DEF;
     ctx->Mute = 0;
+    ctx->HphLevel = HPH_VOL_DEF;
+    ctx->HphMute = 0;
+    ctx->HphConnected = FALSE;
+    ctx->HphCircuit = NULL;
+    ctx->HphJack = NULL;
     ctx->MicLevel = MIC_VOL_DEF;
     ctx->MicMute = 0;
     ctx->MicCircuit = NULL;
+    HwSetVolume(device, FALSE, ctx->VolumeLevel, FALSE);
+    HwSetVolume(device, TRUE, ctx->HphLevel, FALSE);
     HwMicSetVolume(ctx->MicLevel, FALSE);
 
     ACX_DEVICE_CONFIG_INIT(&devCfg);
@@ -88,9 +95,10 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     caps.SurpriseRemovalOK = WdfTrue;
     WdfDeviceSetPnpCapabilities(device, &caps);
 
-    status = SpkCreateRenderCircuit(device, &ctx->Circuit);
-    LogPrint("render circuit: %08x\r\n", status);
+    status = SpkCreateRenderCircuit(device, FALSE, &ctx->Circuit, NULL);
+    LogPrint("render circuit speaker: %08x\r\n", status);
     if (NT_SUCCESS(status)) {
+        LogPrint("render circuit headphone: %08x\r\n", SpkCreateRenderCircuit(device, TRUE, &ctx->HphCircuit, &ctx->HphJack));
         LogPrint("capture circuit: %08x\r\n", MicCreateCircuit(device, &ctx->MicCircuit));
     }
     return status;
@@ -104,13 +112,24 @@ static NTSTATUS SpkEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMR
     UNREFERENCED_PARAMETER(Raw);
     UNREFERENCED_PARAMETER(Translated);
     status = AcxDeviceAddCircuit(Device, ctx->Circuit);
-    LogPrint("AcxDeviceAddCircuit: %08x\r\n", status);
+    LogPrint("AcxDeviceAddCircuit speaker: %08x\r\n", status);
+    if (NT_SUCCESS(status) && ctx->HphCircuit != NULL) {
+        NTSTATUS hph = AcxDeviceAddCircuit(Device, ctx->HphCircuit);
+        LogPrint("AcxDeviceAddCircuit headphone: %08x\r\n", hph);
+        if (!NT_SUCCESS(hph)) {
+            ctx->HphCircuit = NULL;
+            ctx->HphJack = NULL;
+        }
+    }
     if (NT_SUCCESS(status) && ctx->MicCircuit != NULL) {
         NTSTATUS mic = AcxDeviceAddCircuit(Device, ctx->MicCircuit);
         LogPrint("AcxDeviceAddCircuit microphone: %08x\r\n", mic);
         if (!NT_SUCCESS(mic)) {
             ctx->MicCircuit = NULL;
         }
+    }
+    if (NT_SUCCESS(status)) {
+        HwJackStart(Device);
     }
     return status;
 }
@@ -120,8 +139,12 @@ static NTSTATUS SpkEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(Device);
 
     UNREFERENCED_PARAMETER(Translated);
+    HwJackStop();
     if (ctx->MicCircuit != NULL) {
         (VOID)AcxDeviceRemoveCircuit(Device, ctx->MicCircuit);
+    }
+    if (ctx->HphCircuit != NULL) {
+        (VOID)AcxDeviceRemoveCircuit(Device, ctx->HphCircuit);
     }
     if (ctx->Circuit != NULL) {
         (VOID)AcxDeviceRemoveCircuit(Device, ctx->Circuit);

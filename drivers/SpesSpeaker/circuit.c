@@ -9,12 +9,15 @@
 
 /* {5C8F2B61-3D0E-4F7A-9E51-6225A0D1C4B7} */
 DEFINE_GUID(TSPK_COMPONENT_GUID, 0x5c8f2b61, 0x3d0e, 0x4f7a, 0x9e, 0x51, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xb7);
+/* {5C8F2B61-3D0E-4F7A-9E51-6225A0D1C4B9} */
+DEFINE_GUID(THPH_COMPONENT_GUID, 0x5c8f2b61, 0x3d0e, 0x4f7a, 0x9e, 0x51, 0x62, 0x25, 0xa0, 0xd1, 0xc4, 0xb9);
 DECLARE_CONST_UNICODE_STRING(SpkCircuitName, L"Speaker0");
+DECLARE_CONST_UNICODE_STRING(HphCircuitName, L"Headphone0");
 
 enum { PinHost = 0, PinBridge, PinCount };
 enum { ElemVolume = 0, ElemMute, ElemCount };
 
-typedef struct { WDFDEVICE Device; } SPK_ELEM_CONTEXT;
+typedef struct { WDFDEVICE Device; BOOLEAN Headphones; } SPK_ELEM_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SPK_ELEM_CONTEXT, SpkGetElem)
 
 static KSDATAFORMAT_WAVEFORMATEXTENSIBLE g_Fmt48c2 = {
@@ -33,52 +36,76 @@ static KSDATAFORMAT_WAVEFORMATEXTENSIBLE g_Fmt48c1 = {
       { 16 }, KSAUDIO_SPEAKER_MONO, STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM) }
 };
 
-/* ---------------- volume / mute: one value for all channels (mono speaker) ---------------- */
+/* ---------------- volume / mute ---------------- */
 
 static EVT_ACX_RAMPED_VOLUME_ASSIGN_LEVEL SpkVolumeAssign;
 static NTSTATUS SpkVolumeAssign(ACXVOLUME Volume, ULONG Channel, LONG VolumeLevel,
                                 ACX_VOLUME_CURVE_TYPE CurveType, ULONGLONG CurveDuration)
 {
-    WDFDEVICE dev = SpkGetElem(Volume)->Device;
+    SPK_ELEM_CONTEXT *ec = SpkGetElem(Volume);
+    WDFDEVICE dev = ec->Device;
     SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(dev);
+    LONG clamped = max(SPK_VOL_MIN, min(SPK_VOL_MAX, VolumeLevel));
 
     UNREFERENCED_PARAMETER(Channel);
     UNREFERENCED_PARAMETER(CurveType);
     UNREFERENCED_PARAMETER(CurveDuration);
-    ctx->VolumeLevel = max(SPK_VOL_MIN, min(SPK_VOL_MAX, VolumeLevel));
-    HwSetVolume(dev, ctx->VolumeLevel, ctx->Mute != 0);
+    if (ec->Headphones) {
+        ctx->HphLevel = clamped;
+        HwSetVolume(dev, TRUE, ctx->HphLevel, ctx->HphMute != 0);
+    } else {
+        ctx->VolumeLevel = clamped;
+        HwSetVolume(dev, FALSE, ctx->VolumeLevel, ctx->Mute != 0);
+    }
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_VOLUME_RETRIEVE_LEVEL SpkVolumeRetrieve;
 static NTSTATUS SpkVolumeRetrieve(ACXVOLUME Volume, ULONG Channel, LONG *VolumeLevel)
 {
-    WDFDEVICE dev = SpkGetElem(Volume)->Device;
+    SPK_ELEM_CONTEXT *ec = SpkGetElem(Volume);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
 
     UNREFERENCED_PARAMETER(Channel);
-    *VolumeLevel = SpkGetDevice(dev)->VolumeLevel;
+    *VolumeLevel = ec->Headphones ? ctx->HphLevel : ctx->VolumeLevel;
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_MUTE_ASSIGN_STATE SpkMuteAssign;
 static NTSTATUS SpkMuteAssign(ACXMUTE Mute, ULONG Channel, ULONG State)
 {
-    WDFDEVICE dev = SpkGetElem(Mute)->Device;
+    SPK_ELEM_CONTEXT *ec = SpkGetElem(Mute);
+    WDFDEVICE dev = ec->Device;
     SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(dev);
 
     UNREFERENCED_PARAMETER(Channel);
-    ctx->Mute = State;
-    HwSetVolume(dev, ctx->VolumeLevel, ctx->Mute != 0);
+    if (ec->Headphones) {
+        ctx->HphMute = State;
+        HwSetVolume(dev, TRUE, ctx->HphLevel, ctx->HphMute != 0);
+    } else {
+        ctx->Mute = State;
+        HwSetVolume(dev, FALSE, ctx->VolumeLevel, ctx->Mute != 0);
+    }
     return STATUS_SUCCESS;
 }
 
 static EVT_ACX_MUTE_RETRIEVE_STATE SpkMuteRetrieve;
 static NTSTATUS SpkMuteRetrieve(ACXMUTE Mute, ULONG Channel, ULONG *State)
 {
-    WDFDEVICE dev = SpkGetElem(Mute)->Device;
+    SPK_ELEM_CONTEXT *ec = SpkGetElem(Mute);
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(ec->Device);
 
     UNREFERENCED_PARAMETER(Channel);
-    *State = SpkGetDevice(dev)->Mute;
+    *State = ec->Headphones ? ctx->HphMute : ctx->Mute;
+    return STATUS_SUCCESS;
+}
+
+static EVT_ACX_JACK_RETRIEVE_PRESENCE_STATE HphJackPresence;
+static NTSTATUS HphJackPresence(ACXJACK Jack, PBOOLEAN IsConnected)
+{
+    SPK_ELEM_CONTEXT *ec = SpkGetElem(Jack);
+
+    *IsConnected = SpkGetDevice(ec->Device)->HphConnected;
     return STATUS_SUCCESS;
 }
 
@@ -89,12 +116,14 @@ static NTSTATUS SpkEvtCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXPIN 
                                    ACXDATAFORMAT StreamFormat, const GUID *SignalProcessingMode,
                                    ACXOBJECTBAG VarArguments)
 {
+    BOOLEAN hph = (Circuit == SpkGetDevice(Device)->HphCircuit);
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(VarArguments);
-    LogPrint("circuit create stream (mode %08x)\r\n", SignalProcessingMode ? SignalProcessingMode->Data1 : 0);
-    status = SpkCreateStream(Device, Circuit, Pin, StreamInit, StreamFormat);
-    LogPrint("create stream: %08x\r\n", status);
+    LogPrint("circuit create stream %s (mode %08x)\r\n", hph ? "headphones" : "speaker",
+             SignalProcessingMode ? SignalProcessingMode->Data1 : 0);
+    status = SpkCreateStream(Device, Circuit, Pin, StreamInit, StreamFormat, hph);
+    LogPrint("create stream %s: %08x\r\n", hph ? "headphones" : "speaker", status);
     return status;
 }
 
@@ -127,10 +156,10 @@ static NTSTATUS AddFormat(WDFDEVICE Device, ACXCIRCUIT Circuit, ACXDATAFORMATLIS
     return status;
 }
 
-NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
+NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, BOOLEAN Headphones, ACXCIRCUIT *Circuit, ACXJACK *Jack)
 {
     PACXCIRCUIT_INIT init;
-    ACXCIRCUIT circuit;
+    ACXCIRCUIT circuit = NULL;
     WDF_OBJECT_ATTRIBUTES attr;
     ACXELEMENT elements[ElemCount];
     ACXPIN pins[PinCount];
@@ -140,18 +169,22 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
     ACX_MUTE_CONFIG muteCfg;
     ACX_PIN_CALLBACKS pinCb;
     ACX_PIN_CONFIG pinCfg;
+    ACX_JACK_CALLBACKS jackCb;
     ACX_JACK_CONFIG jackCfg;
-    ACXJACK jack;
+    ACXJACK jack = NULL;
     ACXDATAFORMATLIST list;
     NTSTATUS status;
 
     *Circuit = NULL;
+    if (Jack != NULL) {
+        *Jack = NULL;
+    }
     init = AcxCircuitInitAllocate(Device);
     if (init == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    AcxCircuitInitSetComponentId(init, &TSPK_COMPONENT_GUID);
-    (VOID)AcxCircuitInitAssignName(init, &SpkCircuitName);
+    AcxCircuitInitSetComponentId(init, Headphones ? &THPH_COMPONENT_GUID : &TSPK_COMPONENT_GUID);
+    (VOID)AcxCircuitInitAssignName(init, Headphones ? &HphCircuitName : &SpkCircuitName);
     AcxCircuitInitSetCircuitType(init, AcxCircuitTypeRender);
     status = AcxCircuitInitAssignAcxCreateStreamCallback(init, SpkEvtCreateStream);
     if (!NT_SUCCESS(status)) {
@@ -185,6 +218,7 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
         return status;
     }
     SpkGetElem(elements[ElemVolume])->Device = Device;
+    SpkGetElem(elements[ElemVolume])->Headphones = Headphones;
     ACX_MUTE_CALLBACKS_INIT(&muteCb);
     muteCb.EvtAcxMuteAssignState = SpkMuteAssign;
     muteCb.EvtAcxMuteRetrieveState = SpkMuteRetrieve;
@@ -200,6 +234,7 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
         return status;
     }
     SpkGetElem(elements[ElemMute])->Device = Device;
+    SpkGetElem(elements[ElemMute])->Headphones = Headphones;
     status = AcxCircuitAddElements(circuit, elements, ElemCount);
     if (!NT_SUCCESS(status)) {
         return status;
@@ -223,7 +258,7 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
     ACX_PIN_CONFIG_INIT(&pinCfg);
     pinCfg.Type = AcxPinTypeSource;
     pinCfg.Communication = AcxPinCommunicationNone;
-    pinCfg.Category = &KSNODETYPE_SPEAKER;
+    pinCfg.Category = Headphones ? &KSNODETYPE_HEADPHONES : &KSNODETYPE_SPEAKER;
     WDF_OBJECT_ATTRIBUTES_INIT(&attr);
     attr.ParentObject = circuit;
     status = AcxPinCreate(circuit, &attr, &pinCfg, &pins[PinBridge]);
@@ -233,16 +268,29 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
     }
 
     ACX_JACK_CONFIG_INIT(&jackCfg);
-    jackCfg.Description.ChannelMapping = SPEAKER_FRONT_CENTER;
+    jackCfg.Description.ChannelMapping = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
     jackCfg.Description.Color = 0;          /* RGB(0, 0, 0) */
-    jackCfg.Description.ConnectionType = AcxConnTypeAtapiInternal;
-    jackCfg.Description.GeoLocation = AcxGeoLocFront;
-    jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
-    jackCfg.Description.PortConnection = AcxPortConnIntegratedDevice;
-    WDF_OBJECT_ATTRIBUTES_INIT(&attr);
+    if (Headphones) {
+        ACX_JACK_CALLBACKS_INIT(&jackCb);
+        jackCb.EvtAcxJackRetrievePresenceState = HphJackPresence;
+        jackCfg.Flags = AcxJackConfigJackDetection;
+        jackCfg.Callbacks = &jackCb;
+        jackCfg.Description.ConnectionType = AcxConnType3Point5mm;
+        jackCfg.Description.GeoLocation = AcxGeoLocTop;
+        jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
+        jackCfg.Description.PortConnection = AcxPortConnJack;
+    } else {
+        jackCfg.Description.ConnectionType = AcxConnTypeAtapiInternal;
+        jackCfg.Description.GeoLocation = AcxGeoLocFront;
+        jackCfg.Description.GenLocation = AcxGenLocPrimaryBox;
+        jackCfg.Description.PortConnection = AcxPortConnIntegratedDevice;
+    }
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, SPK_ELEM_CONTEXT);
     attr.ParentObject = pins[PinBridge];
     status = AcxJackCreate(pins[PinBridge], &attr, &jackCfg, &jack);
     if (NT_SUCCESS(status)) {
+        SpkGetElem(jack)->Device = Device;
+        SpkGetElem(jack)->Headphones = Headphones;
         status = AcxPinAddJacks(pins[PinBridge], &jack, 1);
     }
     if (!NT_SUCCESS(status)) {
@@ -272,6 +320,9 @@ NTSTATUS SpkCreateRenderCircuit(WDFDEVICE Device, ACXCIRCUIT *Circuit)
     }
     if (NT_SUCCESS(status)) {
         *Circuit = circuit;
+        if (Jack != NULL) {
+            *Jack = jack;
+        }
     }
     return status;
 }

@@ -52,16 +52,21 @@
 /* stock "RX_RX2 Digital Volume" for the speaker is 79 = -5 dB: Windows' 0 dB is that level, never more */
 #define VOL_STOCK_DB            5
 
-static BOOLEAN  g_CodecUp, g_PortsUp, g_EarUp, g_Stopped, g_Running;
+static BOOLEAN  g_CodecUp, g_PortsUp, g_EarUp, g_HphUp, g_Stopped, g_Running;
+static BOOLEAN  g_TargetHph;
+static ULONG    g_Channels = 2;
+static PVOID    g_Owner;                       /* stream context that currently owns the render DSP */
 static PULONG   g_PosVa;                       /* 4 KiB DSP position buffer */
 static PHYSICAL_ADDRESS g_PosPa;
 static BOOLEAN  g_PortOn, g_AsmOpen;
 static LONG     g_Copp = -1;                   /* ADM device id */
 static ULONG    g_SwrId;
-static LONG     g_VolDb = -30;
-static BOOLEAN  g_Mute;
-static KMUTEX   g_HwLock;                      /* speaker and microphone streams come on different threads */
+static LONG     g_VolDb = -30, g_HphDb = -30;
+static BOOLEAN  g_Mute, g_HphMute;
+static KMUTEX   g_HwLock;                      /* speaker, headphone, mic, and jack poller share the codec */
 static UCHAR    g_DigClk, g_AnaClk;            /* WCD937x 0x3409 / 0x3408, shared by both directions */
+static KEVENT   g_JackStop;
+static PVOID    g_JackThread;
 
 /* microphone: AMIC1 -> ADC1 -> VA/TX SoundWire port 1 -> TX macro DEC0 -> AFE TX_CODEC_DMA_TX_3 (docs/spes/HANDOFF.md 13) */
 #define AFE_PORT_TX3            0xB037
@@ -79,6 +84,28 @@ static VOID SwrWr(ULONGLONG Master, ULONG Dev, ULONG Reg, ULONG Val)
     g_SwrId = (g_SwrId % 14) + 1;               /* SWR_REG_VAL_PACK: reg | id << 16 | dev << 20 | data << 24 */
     TaWr(Master + 0x300, (Val << 24) | (Dev << 20) | (g_SwrId << 16) | Reg);
     TaSleep(1);
+}
+
+static BOOLEAN SwrRd(ULONGLONG Master, ULONG Dev, ULONG Reg, UCHAR *Out)
+{
+    ULONG i, v;
+
+    for (i = 0; i < 32 && ((TaRd(Master + 0x30C) >> 16) & 0x1F) != 0; i++) {
+        (VOID)TaRd(Master + 0x318);
+    }
+    g_SwrId = (g_SwrId % 14) + 1;
+    TaWr(Master + 0x304, (1u << 24) | (Dev << 20) | (g_SwrId << 16) | Reg);
+    for (i = 0; i < 10; i++) {
+        TaSleep(1);
+        if (((TaRd(Master + 0x30C) >> 16) & 0x1F) != 0) {
+            v = TaRd(Master + 0x318);
+            if (((v >> 8) & 0xF) == g_SwrId) {
+                *Out = (UCHAR)(v & 0xFF);
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
 }
 
 /* One AFE parameter (in band). The newer packet with instance ids first, the older one if the firmware refuses it. */
@@ -174,11 +201,17 @@ static NTSTATUS SmmuAudio(VOID)
 
 static VOID ApplyVolume(VOID)
 {
-    LONG db = g_Mute ? -84 : max(g_VolDb - VOL_STOCK_DB, -84);
-
-    if (g_CodecUp) {
-        TaWr(RX_MACRO + 0x414, (ULONG)db & 0xFF);   /* RX_RX0_RX_VOL_CTL, s8 dB */
-        TaWr(RX_MACRO + 0x514, (ULONG)db & 0xFF);   /* RX_RX2_RX_VOL_CTL */
+    if (!g_CodecUp) {
+        return;
+    }
+    if (g_TargetHph) {
+        LONG db = g_HphMute ? -84 : max(g_HphDb, -84);
+        TaWr(RX_MACRO + 0x414, (ULONG)db & 0xFF);   /* RX_RX0_RX_VOL_CTL, HPHL */
+        TaWr(RX_MACRO + 0x494, (ULONG)db & 0xFF);   /* RX_RX1_RX_VOL_CTL, HPHR */
+    } else {
+        LONG db = g_Mute ? -84 : max(g_VolDb - VOL_STOCK_DB, -84);
+        TaWr(RX_MACRO + 0x414, (ULONG)db & 0xFF);   /* RX_RX0_RX_VOL_CTL, EAR/top */
+        TaWr(RX_MACRO + 0x514, (ULONG)db & 0xFF);   /* RX_RX2_RX_VOL_CTL, AUX/bottom */
     }
 }
 
@@ -195,6 +228,7 @@ static VOID Unlock(VOID)
 VOID HwInit(VOID)
 {
     KeInitializeMutex(&g_HwLock, 0);
+    KeInitializeEvent(&g_JackStop, NotificationEvent, FALSE);
 }
 
 /* ---------------- codec bring-up (once per boot) ---------------- */
@@ -280,8 +314,16 @@ static NTSTATUS CodecBringUp(VOID)
         TaWr(VA_MACRO + 0xD0 + 4 * i, 0xCC);
     }
     TaWr(VA_MACRO + 0xDC, 0x0A);
+    /* MBHC mechanical plug detection (wcd-mbhc-v2.c wcd_mbhc_initialise; spes.dts hphl-swh=1, gnd-swh=1) */
+    SwrWr(VA_SWR, 1, 0x31B1, 0x08);             /* HS_PULLUP_I_2P0_UA */
+    SwrWr(VA_SWR, 1, 0x3121, 0x01);             /* moisture detect off */
+    SwrWr(VA_SWR, 1, 0x3014, 0xBD);             /* L_DET_EN | MECH_DET_INS | HPHL_SWH | GND_SWH | PULLUP_COMP | 100K_GND */
+    SwrWr(VA_SWR, 1, 0x3122, 0xE6);             /* 96 ms insertion/removal debounce */
+    SwrWr(VA_SWR, 1, 0x3015, 0x09);             /* MBHC bias enable */
+    SwrWr(VA_SWR, 1, 0x3120, 0x82);             /* MBHC clock enable */
     g_CodecUp = TRUE;
     g_EarUp = FALSE;
+    g_HphUp = FALSE;
     ApplyVolume();
     LogPrint("bring-up: codec ready\r\n");
     /* the speaker works this boot: arm the ADSP for the next one too (SpesAudio consumes C:\spes\audio.arm at
@@ -309,14 +351,14 @@ static NTSTATUS CodecBringUp(VOID)
 /* SoundWire data ports (ports.ps1) + AUX PA (wcd_auxpa.ps1): after the first graph start */
 static VOID PortsAndPa(VOID)
 {
-    /* slave ports: 0 = HPH (carries the EAR signal, second data lane), 1 = CLSH, 3 = LO (AUX) */
-    static const ULONG slv[][2] = { { 0x103, 1 }, { 0x130, 1 }, { 0x132, 3 }, { 0x134, 0 }, { 0x135, 0 }, { 0x138, 1 },
+    /* slave ports: 0 = HPH (ch0 = HPH_L/EAR, ch1 = HPH_R, second data lane), 1 = CLSH, 3 = LO (AUX) */
+    static const ULONG slv[][2] = { { 0x103, 1 }, { 0x130, 3 }, { 0x132, 3 }, { 0x134, 0 }, { 0x135, 0 }, { 0x138, 1 },
                                     { 0x203, 7 }, { 0x230, 1 }, { 0x232, 0x1F }, { 0x233, 0 }, { 0x234, 0 },
                                     { 0x236, 0x36 }, { 0x430, 1 }, { 0x432, 7 }, { 0x433, 0 }, { 0x434, 1 } };
     ULONG i;
 
     /* bengal-port-config.h rx_frame_params_default; the khaje table is only for boards with wcd-datalane-mismatch */
-    TaWr(RX_SWR + 0x1164, 0x01000003); TaWr(RX_SWR + 0x1168, 1); TaWr(RX_SWR + 0x112C, 1); TaWr(RX_SWR + 0x1174, 0);
+    TaWr(RX_SWR + 0x1164, 0x03000003); TaWr(RX_SWR + 0x1168, 1); TaWr(RX_SWR + 0x112C, 1); TaWr(RX_SWR + 0x1174, 0);
     TaWr(RX_SWR + 0x1264, 0x0100001F); TaWr(RX_SWR + 0x127C, 0); TaWr(RX_SWR + 0x122C, 7); TaWr(RX_SWR + 0x1274, 0x63);
     TaWr(RX_SWR + 0x1464, 0x01000107); TaWr(RX_SWR + 0x147C, 0); TaWr(RX_SWR + 0x1474, 0);
     for (i = 0; i < ARRAYSIZE(slv); i++) {
@@ -333,17 +375,55 @@ static VOID PortsAndPa(VOID)
     LogPrint("ports: rx frame b1 %08x, irq %08x\r\n", TaRd(RX_SWR + 0x105C), TaRd(RX_SWR + 0x200));
 }
 
+/* Headphone HPHL/HPHR output (wcd937x.c & wcd-clsh.c, CLS_AB, manual 0 dB analog gain). Data must flow first. */
+static VOID HphPa(BOOLEAN On)
+{
+    if (!On) {
+        if (g_HphUp) {
+            SwrWr(VA_SWR, 1, 0x3009, 0x3C);     /* HPHL/R PAs off */
+            TaSleep(22);                        /* 20 ms without compander */
+            SwrWr(VA_SWR, 1, 0x3009, 0x0C);     /* HPHL/R RDACs off, keep CLS_AB */
+            g_HphUp = FALSE;
+        }
+        return;
+    }
+    g_EarUp = FALSE;                            /* switching back to EAR will re-program EAR registers */
+    SwrWr(VA_SWR, 1, 0x300A, 0x40);             /* EAR PA off */
+    SwrWr(VA_SWR, 1, 0x300B, 0x12);             /* EAR compander ctl off */
+    SwrWr(VA_SWR, 1, 0x30A4, 0x4E);             /* FLYBACK_EN bit 2 restored */
+    g_DigClk |= 0x03;
+    SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
+    SwrWr(VA_SWR, 1, 0x3465, 0x00);             /* HPHL/HPHR PDM watchdogs off */
+    SwrWr(VA_SWR, 1, 0x3466, 0x00);
+    SwrWr(VA_SWR, 1, 0x344E, 0x0C);             /* HPHL + HPHR gain ctl */
+    SwrWr(VA_SWR, 1, 0x30D9, 0x19);             /* HPH_RDAC_CLK_CTL1 bit 7 clear */
+    SwrWr(VA_SWR, 1, 0x3414, 0x00);             /* COMP_CTL_0 off */
+    SwrWr(VA_SWR, 1, 0x30D3, 0xA0);             /* HPH_L_EN manual 0 dB */
+    SwrWr(VA_SWR, 1, 0x30D6, 0xA0);             /* HPH_R_EN manual 0 dB */
+    SwrWr(VA_SWR, 1, 0x313A, 0xFC);             /* HPH_NEW_INT_HPH_TIMER1 bit 1 clear */
+    SwrWr(VA_SWR, 1, 0x3008, 0xC1);             /* ANA_RX_SUPPLIES bit 1 clear before PA */
+    SwrWr(VA_SWR, 1, 0x3009, 0x3C);             /* HPHL + HPHR RDAC on */
+    TaSleep(2);
+    SwrWr(VA_SWR, 1, 0x3009, 0xFC);             /* HPHL + HPHR PA on */
+    TaSleep(22);
+    SwrWr(VA_SWR, 1, 0x313A, 0xFE);
+    SwrWr(VA_SWR, 1, 0x3008, 0xC3);             /* CLS_AB buck regulator mode */
+    g_HphUp = TRUE;
+}
+
 /* EAR output. On: only while RX0 runs (muted is fine), see the top of the file. Class AB like "RX HPH Mode" on the phone. */
 static VOID EarPa(BOOLEAN On)
 {
-    static const ULONG dac[][2] = { { 0x3465, 0x00 }, { 0x3450, 0x00 }, { 0x344E, 0x04 }, { 0x30A4, 0x4A },
-                                    { 0x30A8, 0x7F }, { 0x3099, 0x02 }, { 0x30C7, 0xAA }, { 0x3098, 0x3A }, { 0x300B, 0x92 } };
+    static const ULONG dac[][2] = { { 0x3465, 0x00 }, { 0x3450, 0x00 }, { 0x344E, 0x04 }, { 0x30D3, 0x80 },
+                                    { 0x30D6, 0x80 }, { 0x30D9, 0x99 }, { 0x30A4, 0x4A }, { 0x30A8, 0x7F },
+                                    { 0x3099, 0x02 }, { 0x30C7, 0xAA }, { 0x3098, 0x3A }, { 0x300B, 0x92 } };
     ULONG i;
 
     SwrWr(VA_SWR, 1, 0x300A, 0x40);
     if (!On) {
         return;
     }
+    HphPa(FALSE);
     if (!g_EarUp) {
         g_DigClk |= 0x01;
         SwrWr(VA_SWR, 1, 0x3409, g_DigClk);
@@ -356,6 +436,45 @@ static VOID EarPa(BOOLEAN On)
     SwrWr(VA_SWR, 1, 0x300A, 0xC0);
     TaSleep(7);
     SwrWr(VA_SWR, 1, 0x3008, 0xC3);
+}
+
+/* Configure RX_MACRO interpolators for headphones (INT0=L, INT1=R) or stereo speakers (INT0=top, INT2=bottom) */
+static VOID ConfigRxMacro(BOOLEAN Hph, ULONG Channels)
+{
+    if (Hph) {
+        TaWr(RX_MACRO + 0x500, 0x04);           /* INT2 off */
+        TaWr(RX_MACRO + 0x180, 7);              /* INT0 <- RX2 (left) */
+        TaWr(RX_MACRO + 0x188, Channels == 2 ? 8 : 7);  /* INT1 <- RX3 (right, or left for mono) */
+        TaWr(RX_MACRO + 0x190, 0);              /* INT2 <- ZERO */
+        TaWr(RX_MACRO + 0x028, 0x80);           /* TOP_HPHL_COMP_LUT bypass */
+        TaWr(RX_MACRO + 0x03C, 0x80);           /* TOP_HPHR_COMP_LUT bypass */
+        TaWr(RX_MACRO + 0x220, 0xC0);           /* CLSH_K1_LSB */
+        TaWr(RX_MACRO + 0x21C, 0x00);           /* CLSH_K1_MSB */
+        TaWr(RX_MACRO + 0x20C, 0x1C);           /* CLSH_HPH_V_PA (HPH mode) */
+        TaWr(RX_MACRO + 0x208, 0x00);
+        TaWr(RX_MACRO + 0x200, 0x01);
+        TaWr(RX_MACRO + 0x400, 0x14); TaWr(RX_MACRO + 0x440, 0x09); TaWr(RX_MACRO + 0x40C, 0x8F);
+        TaWr(RX_MACRO + 0x410, 0x03); TaWr(RX_MACRO + 0x408, 0x65); TaWr(RX_MACRO + 0x404, 0x48);
+        TaWr(RX_MACRO + 0x418, 0x04);
+        TaWr(RX_MACRO + 0x480, 0x14); TaWr(RX_MACRO + 0x4C0, 0x09); TaWr(RX_MACRO + 0x48C, 0x8F);
+        TaWr(RX_MACRO + 0x490, 0x03); TaWr(RX_MACRO + 0x488, 0x65); TaWr(RX_MACRO + 0x484, 0x48);
+        TaWr(RX_MACRO + 0x498, 0x04);
+    } else {
+        TaWr(RX_MACRO + 0x480, 0x04);           /* INT1 off */
+        TaWr(RX_MACRO + 0x180, 7);              /* INT0 <- RX2 (top) */
+        TaWr(RX_MACRO + 0x188, 0);              /* INT1 <- ZERO */
+        TaWr(RX_MACRO + 0x190, Channels == 2 ? 8 : 7);  /* INT2 <- RX3 (bottom) */
+        TaWr(RX_MACRO + 0x028, 0x00);
+        TaWr(RX_MACRO + 0x03C, 0x00);
+        TaWr(RX_MACRO + 0x21C, 0x01);
+        TaWr(RX_MACRO + 0x220, 0x00);
+        TaWr(RX_MACRO + 0x20C, 0x39);           /* CLSH_HPH_V_PA (EAR mode) */
+        TaWr(RX_MACRO + 0x208, 0x00);
+        TaWr(RX_MACRO + 0x404, 0x40); TaWr(RX_MACRO + 0x408, 0x67); TaWr(RX_MACRO + 0x40C, 0x8F);
+        TaWr(RX_MACRO + 0x410, 0x03); TaWr(RX_MACRO + 0x418, 0x04); TaWr(RX_MACRO + 0x440, 0x09);
+        TaWr(RX_MACRO + 0x484, 0x00); TaWr(RX_MACRO + 0x488, 0x64); TaWr(RX_MACRO + 0x490, 0x02);
+        TaWr(RX_MACRO + 0x4C0, 0x08);
+    }
 }
 
 /* Profile "Music" for device 1 (aw87xxx_spk_switch) from the phone's own /vendor/firmware/aw87xxx_acf.bin */
@@ -470,7 +589,10 @@ static NTSTATUS AdmOpen(USHORT Port, USHORT Asm, BOOLEAN Record, ULONG Channels,
     return TaApr(SVC_ADM, 0, 0, ADM_MATRIX_MAP_V5, dw, 4, NULL, NULL, 0, 1000);
 }
 
-static NTSTATUS StreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+static NTSTATUS StreamPauseLocked(VOID);
+
+static NTSTATUS StreamPrepare(WDFDEVICE Device, PVOID Owner, BOOLEAN Headphones, PHYSICAL_ADDRESS RingPa, ULONG RingBytes,
+                              ULONG Channels, ULONG Rate)
 {
     ULONG dw[4], port = AFE_PORT_RX1;
     PHYSICAL_ADDRESS lo, hi, bound;
@@ -495,11 +617,15 @@ static NTSTATUS StreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG R
         }
         g_PosPa = MmGetPhysicalAddress(g_PosVa);
     }
+    if (g_Running) {
+        (VOID)StreamPauseLocked();
+    }
     RtlZeroMemory(g_PosVa, PAGE_SIZE);
     DspClose();
-    /* INP0 of INT0 (top) and INT2 (bottom): 7 = RX2 = first channel, 8 = RX3 = second */
-    TaWr(RX_MACRO + 0x180, 7);
-    TaWr(RX_MACRO + 0x190, Channels == 2 ? 8 : 7);
+    g_Owner = Owner;
+    g_TargetHph = Headphones;
+    g_Channels = Channels;
+    ConfigRxMacro(Headphones, Channels);
     dw[0] = 1; dw[1] = Rate; dw[2] = 16; dw[3] = Channels | ((Channels == 2 ? 3u : 1u) << 16);   /* 16-bit linear */
     step = "port config";
     status = AfeParam(AFE_PORT_RX1, 0x0001020C, 0x000102B8, dw, 4);
@@ -518,21 +644,22 @@ static NTSTATUS StreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG R
         status = AdmOpen(AFE_PORT_RX1, ASM_PORT, FALSE, Channels, Rate, &g_Copp);
     }
     g_Stopped = FALSE;
-    LogPrint("hw prepare: ring %llx + %x, %u ch: %08x at %s (copp %d)\r\n", (ULONGLONG)RingPa.QuadPart, RingBytes,
-             Channels, status, NT_SUCCESS(status) ? "end" : step, g_Copp);
+    LogPrint("hw prepare %s: ring %llx + %x, %u ch: %08x at %s (copp %d)\r\n", Headphones ? "hph" : "spk",
+             (ULONGLONG)RingPa.QuadPart, RingBytes, Channels, status, NT_SUCCESS(status) ? "end" : step, g_Copp);
     if (!NT_SUCCESS(status)) {
         DspClose();
+        g_Owner = NULL;
     }
     return status;
 }
 
-static NTSTATUS StreamRun(WDFDEVICE Device)
+static NTSTATUS StreamRun(WDFDEVICE Device, PVOID Owner)
 {
     static const ULONG now[3] = { 0, 0, 0 };
     NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Device);
-    if (!g_AsmOpen || g_Copp < 0) {
+    if (g_Owner != Owner || !g_AsmOpen || g_Copp < 0) {
         return STATUS_DEVICE_NOT_READY;
     }
     status = TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_RUN_V2, now, 3, NULL, NULL, 0, 1000);
@@ -541,76 +668,102 @@ static NTSTATUS StreamRun(WDFDEVICE Device)
             PortsAndPa();
             g_PortsUp = TRUE;
         }
-        ApplyVolume();                                  /* before the amp: it must not see an old, louder level */
-        TaWr(RX_MACRO + 0x400, 0x34);                   /* RX0 path clocked but muted: data for the EAR PA */
-        EarPa(TRUE);
-        AmpOn(TRUE);
-        TaWr(RX_MACRO + 0x400, 0x24);
-        TaWr(RX_MACRO + 0x518, 0x04);
-        TaWr(RX_MACRO + 0x500, 0x24);                   /* RX2 path on */
+        ConfigRxMacro(g_TargetHph, g_Channels);
+        ApplyVolume();                                  /* before the output stage: never expose an old, louder level */
+        if (g_TargetHph) {
+            AmpOn(FALSE);
+            TaWr(RX_MACRO + 0x400, 0x34);               /* INT0 + INT1 clocked but muted: data first */
+            TaWr(RX_MACRO + 0x480, 0x34);
+            HphPa(TRUE);
+            TaWr(RX_MACRO + 0x400, 0x24);
+            TaWr(RX_MACRO + 0x480, 0x24);
+        } else {
+            TaWr(RX_MACRO + 0x400, 0x34);               /* RX0 path clocked but muted: data for the EAR PA */
+            EarPa(TRUE);
+            AmpOn(TRUE);
+            TaWr(RX_MACRO + 0x400, 0x24);
+            TaWr(RX_MACRO + 0x518, 0x04);
+            TaWr(RX_MACRO + 0x500, 0x24);               /* RX2 path on */
+        }
         g_Running = TRUE;
         TaSleep(20);
-        LogPrint("position after 20 ms: frames %u index %u\r\n", g_PosVa[0], g_PosVa[1]);
+        LogPrint("position after 20 ms (%s): frames %u index %u\r\n", g_TargetHph ? "hph" : "spk",
+                 g_PosVa[0], g_PosVa[1]);
     }
-    LogPrint("hw run: %08x\r\n", status);
+    LogPrint("hw run %s: %08x\r\n", g_TargetHph ? "hph" : "spk", status);
     return status;
 }
 
-static NTSTATUS StreamPause(WDFDEVICE Device)
+static NTSTATUS StreamPauseLocked(VOID)
 {
-    UNREFERENCED_PARAMETER(Device);
     if (!g_Running) {
         return STATUS_SUCCESS;
     }
     g_Running = FALSE;
-    AmpOn(FALSE);
-    EarPa(FALSE);
-    TaWr(RX_MACRO + 0x400, 0x04);
-    TaWr(RX_MACRO + 0x500, 0x04);
+    if (g_TargetHph) {
+        TaWr(RX_MACRO + 0x400, 0x34);
+        TaWr(RX_MACRO + 0x480, 0x34);
+        HphPa(FALSE);
+        TaWr(RX_MACRO + 0x400, 0x04);
+        TaWr(RX_MACRO + 0x480, 0x04);
+    } else {
+        AmpOn(FALSE);
+        EarPa(FALSE);
+        TaWr(RX_MACRO + 0x400, 0x04);
+        TaWr(RX_MACRO + 0x500, 0x04);
+    }
     (VOID)TaApr(SVC_ASM, ASM_PORT, ASM_PORT, ASM_PAUSE, NULL, 0, NULL, NULL, 0, 1000);
     g_Stopped = TRUE;
-    LogPrint("hw pause, index %u\r\n", g_PosVa != NULL ? g_PosVa[1] : 0);
+    LogPrint("hw pause %s, index %u\r\n", g_TargetHph ? "hph" : "spk", g_PosVa != NULL ? g_PosVa[1] : 0);
     return STATUS_SUCCESS;
 }
 
-NTSTATUS HwStreamPrepare(WDFDEVICE Device, PHYSICAL_ADDRESS RingPa, ULONG RingBytes, ULONG Channels, ULONG Rate)
+NTSTATUS HwStreamPrepare(WDFDEVICE Device, PVOID Owner, BOOLEAN Headphones, PHYSICAL_ADDRESS RingPa, ULONG RingBytes,
+                         ULONG Channels, ULONG Rate)
 {
     NTSTATUS status;
 
     Lock();
-    status = StreamPrepare(Device, RingPa, RingBytes, Channels, Rate);
+    status = StreamPrepare(Device, Owner, Headphones, RingPa, RingBytes, Channels, Rate);
     Unlock();
     return status;
 }
 
-NTSTATUS HwStreamRun(WDFDEVICE Device)
+NTSTATUS HwStreamRun(WDFDEVICE Device, PVOID Owner)
 {
     NTSTATUS status;
 
     Lock();
-    status = StreamRun(Device);
+    status = StreamRun(Device, Owner);
     Unlock();
     return status;
 }
 
-NTSTATUS HwStreamPause(WDFDEVICE Device)
+NTSTATUS HwStreamPause(WDFDEVICE Device, PVOID Owner)
 {
-    NTSTATUS status;
+    NTSTATUS status = STATUS_SUCCESS;
 
+    UNREFERENCED_PARAMETER(Device);
     Lock();
-    status = StreamPause(Device);
-    Unlock();
-    return status;
-}
-
-VOID HwStreamRelease(WDFDEVICE Device)
-{
-    Lock();
-    if (g_Running) {
-        (VOID)StreamPause(Device);
+    if (g_Owner == Owner) {
+        status = StreamPauseLocked();
     }
-    DspClose();
-    LogPrint("hw release\r\n");
+    Unlock();
+    return status;
+}
+
+VOID HwStreamRelease(WDFDEVICE Device, PVOID Owner)
+{
+    UNREFERENCED_PARAMETER(Device);
+    Lock();
+    if (g_Owner == Owner) {
+        if (g_Running) {
+            (VOID)StreamPauseLocked();
+        }
+        DspClose();
+        g_Owner = NULL;
+        LogPrint("hw release %s\r\n", g_TargetHph ? "hph" : "spk");
+    }
     Unlock();
 }
 
@@ -801,9 +954,9 @@ BOOLEAN HwMicPosition(ULONG *ByteIndex)
     return TRUE;
 }
 
-BOOLEAN HwReadPosition(ULONG *ByteIndex)
+BOOLEAN HwReadPosition(PVOID Owner, ULONG *ByteIndex)
 {
-    if (!g_Running || g_PosVa == NULL) {
+    if (!g_Running || g_Owner != Owner || g_PosVa == NULL) {
         *ByteIndex = 0;
         return FALSE;
     }
@@ -811,11 +964,108 @@ BOOLEAN HwReadPosition(ULONG *ByteIndex)
     return TRUE;
 }
 
-VOID HwSetVolume(WDFDEVICE Device, LONG Level, BOOLEAN Mute)
+VOID HwSetVolume(WDFDEVICE Device, BOOLEAN Headphones, LONG Level, BOOLEAN Mute)
 {
     UNREFERENCED_PARAMETER(Device);
-    g_VolDb = Level / 65536;
-    g_Mute = Mute;
-    ApplyVolume();
-    LogPrint("volume %d dB%s\r\n", g_VolDb, Mute ? " (muted)" : "");
+    Lock();
+    if (Headphones) {
+        g_HphDb = Level / 65536;
+        g_HphMute = Mute;
+    } else {
+        g_VolDb = Level / 65536;
+        g_Mute = Mute;
+    }
+    if (Headphones == g_TargetHph) {
+        ApplyVolume();
+    }
+    Unlock();
+    LogPrint("%s volume %d dB%s\r\n", Headphones ? "hph" : "spk", Level / 65536, Mute ? " (muted)" : "");
+}
+
+/* ---------------- MBHC 3.5 mm jack plug detection ---------------- */
+
+static KSTART_ROUTINE JackThread;
+static VOID JackThread(PVOID Context)
+{
+    WDFDEVICE device = (WDFDEVICE)Context;
+    SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(device);
+    LARGE_INTEGER delay;
+    BOOLEAN first = TRUE, lastSample = FALSE;
+    ULONG sameCount = 0;
+
+    delay.QuadPart = -1000LL * 10000LL;         /* give ADSP/Audiosrv a moment on startup */
+    while (KeWaitForSingleObject(&g_JackStop, Executive, KernelMode, FALSE, &delay) == STATUS_TIMEOUT) {
+        if (!g_CodecUp) {
+            Lock();
+            if (!g_CodecUp && TaAdspReady()) {
+                (VOID)CodecBringUp();
+            }
+            Unlock();
+            delay.QuadPart = g_CodecUp ? (-200LL * 10000LL) : (-500LL * 10000LL);
+            continue;
+        }
+        {
+            UCHAR val = 0x10;
+            BOOLEAN ok;
+
+            Lock();
+            ok = SwrRd(VA_SWR, 1, 0x3019, &val);    /* WCD937X_ANA_MBHC_RESULT_3, bit 4 = SWCH_LEVEL_REMOVE */
+            Unlock();
+            if (ok) {
+                BOOLEAN plugged = ((val & 0x10) == 0);
+                if (first) {
+                    first = FALSE;
+                    lastSample = plugged;
+                    sameCount = 2;
+                } else if (plugged == lastSample) {
+                    if (sameCount < 2) {
+                        sameCount++;
+                    }
+                } else {
+                    lastSample = plugged;
+                    sameCount = 1;
+                }
+                if (sameCount >= 2 && plugged != ctx->HphConnected) {
+                    ctx->HphConnected = plugged;
+                    LogPrint("jack: headphones %s (3019=%02x)\r\n", plugged ? "plugged" : "unplugged", val);
+                    if (ctx->HphJack != NULL) {
+                        AcxJackChangeStateNotification(ctx->HphJack);
+                    }
+                }
+            }
+        }
+        delay.QuadPart = -250LL * 10000LL;
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+VOID HwJackStart(WDFDEVICE Device)
+{
+    HANDLE h = NULL;
+    NTSTATUS status;
+
+    if (g_JackThread != NULL) {
+        return;
+    }
+    KeClearEvent(&g_JackStop);
+    status = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL, JackThread, Device);
+    if (NT_SUCCESS(status)) {
+        status = ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, *PsThreadType, KernelMode, &g_JackThread, NULL);
+        ZwClose(h);
+        if (!NT_SUCCESS(status)) {
+            g_JackThread = NULL;
+        }
+    }
+    LogPrint("jack poller start: %08x\r\n", status);
+}
+
+VOID HwJackStop(VOID)
+{
+    if (g_JackThread != NULL) {
+        KeSetEvent(&g_JackStop, 0, FALSE);
+        KeWaitForSingleObject(g_JackThread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(g_JackThread);
+        g_JackThread = NULL;
+        LogPrint("jack poller stopped\r\n");
+    }
 }
