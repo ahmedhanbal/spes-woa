@@ -5,7 +5,7 @@ Order inside a section = planned order. "Works" means it was tried on the phone.
 ## Works
 
 Boot menu and start without a PC, display, touch, GPU desktop at 600 MHz, CPU at stock speeds, Wi-Fi, battery level, volume
-buttons, stereo speakers, headphone jack (output and plug detection), microphone, screenshot button, restart into Android or OrangeFox.
+buttons, stereo speakers, headphone jack (output, inline mic, and plug detection), microphone, screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
 

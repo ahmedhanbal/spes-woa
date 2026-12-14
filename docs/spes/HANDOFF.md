@@ -181,8 +181,11 @@ Storage and boot:
 - In TX_PATH_SEC2 (0x418) bit 0 must be set, otherwise the decimator output is held at 0.
 - Windows endpoint: SpesSpeaker v1.4, `mic.c` (ACX capture circuit "Microphone0"). ADC gain 30 dB plus 12 dB digital by default; the
   Windows level slider covers -30..+24 dB. Very loud sounds reach full scale at the default.
+- VA SoundWire bank switching (SpesSpeaker v1.6): `MicCodec` must program VA_SWR in the inactive bank (`(VA_SWR+0x104C & 1) ^ 1`)
+  and broadcast a bank switch (`0x60 + 0x10*bank`) on both start and stop; writing into the active bank caused intermittent silent
+  recordings in Sound Recorder. `MicGetCapturePacket` must also return `STATUS_DEVICE_NOT_READY` until the first packet is ready.
 
-## 14. Headphone jack [measured 2026-12-14, SpesSpeaker v1.5]
+## 14. Headphone jack and wired headset mic [measured 2026-12-14, SpesSpeaker v1.5 / v1.7.3]
 
 - `fsa4480@42` is disabled in `spes.dts`; the 3.5 mm jack is wired directly to WCD937x (`EFUSE_REG_16` 0x34C0 = 0x01).
 - Playback path: AFE port 0xB032 channels RX2/RX3 -> RX macro INT0 (left) and INT1 (right), `CLSH_DSM_OUT`, `CLSH_HPH_V_PA` 0x1C,
@@ -193,6 +196,12 @@ Storage and boot:
 - Mechanical plug detection (MBHC, `qcom,msm-mbhc-hphl-swh = 1`, `gnd-swh = 1`): `0x31B1=0x08` (2 uA pull-up), `0x3121=0x01` (moisture
   off), `0x3014=0xBD`, `0x3122=0xE6` (96 ms debounce), `0x3015=0x09` (MBHC bias), `0x3120=0x82` (MBHC clk). `WCD937X_ANA_MBHC_RESULT_3`
   (0x3019) bit 4 (`SWCH_LEVEL_REMOVE`) reads `0` when plugged and `1` (0x10) when unplugged.
-- Windows endpoint: SpesSpeaker v1.5 adds ACX render circuit `"Headphone0"` (`KSNODETYPE_HEADPHONES`, `AcxConnType3Point5mm`,
-  `AcxPortConnJack`, `AcxJackConfigJackDetection`), polled every 250 ms and notified via `AcxJackChangeStateNotification`. Windows
-  automatically switches between Speakers and Headphones with independent volume levels.
+- Wired headset inline microphone (`AMIC2`, SpesSpeaker v1.7): `MICBIAS2` (`0x306E=0xFA`, `0x306F=0x00`, `0x3023=0x62` 2.7 V) ->
+  `ADC2` MUX `INP2` (`0x3127=0x00`, bit 7=0; `INP3` is bit 7=1) -> `ADC2` (`0x300F=0x94`, 30 dB gain with bit 5 `TX_CH_HOLD` cleared;
+  `0x300E=0xA0` keeps `TX_CH1_PWR` normal) -> VA SoundWire master port 2 (`0x1224+mo=0x01000203`) / slave port 1 (`0x222+so=3`,
+  `0x224+so=2`, `0x225+so=0`, `0x228+so=0`, `0x220+so=1`) -> `SWR_MIC4` (`TX_MACRO+0x100=5`) -> `DEC0` -> AFE port 0xB037.
+  `0x3019` stays `0x00` reliably while `MICBIAS2` is on.
+- Windows endpoints: SpesSpeaker adds ACX render circuit `"Headphone0"` (`KSNODETYPE_HEADPHONES`, `AcxConnType3Point5mm`,
+  `AcxPortConnJack`, `AcxJackConfigJackDetection`) and ACX capture circuit `"HeadsetMic0"` (`KSNODETYPE_HEADSET_MICROPHONE`), both
+  polled every 250 ms and notified via `AcxJackChangeStateNotification`. Windows automatically switches playback and recording
+  between built-in speakers/mic and wired headset on plug/unplug with independent volume levels.
