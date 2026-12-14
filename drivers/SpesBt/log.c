@@ -77,11 +77,18 @@ BOOLEAN BtFileExists(PCWSTR NtPath)
 {
     UNICODE_STRING us;
     OBJECT_ATTRIBUTES oa;
-    FILE_BASIC_INFORMATION fbi;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h = NULL;
 
     RtlInitUnicodeString(&us, NtPath);
     InitializeObjectAttributes(&oa, &us, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    return NT_SUCCESS(ZwQueryAttributesFile(&oa, &fbi));
+    if (!NT_SUCCESS(ZwOpenFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE))) {
+        return FALSE;
+    }
+    ZwClose(h);
+    return TRUE;
 }
 
 NTSTATUS BtReadWholeFile(PCWSTR NtPath, PUCHAR *OutBuf, PULONG OutSize)

@@ -231,14 +231,14 @@ static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode)
         } else if (tagId == EDL_TAG_ID_HCI && tagLen >= 3) {
             /* Disable IBS (bit 7 = 0x80) so pure H4 runs without sleep tokens, and set operating baud */
             UCHAR old0 = tdata[0], old2 = tdata[2];
-            tdata[0] &= (UCHAR)~0x80u;
+            tdata[0] &= 0x7Fu;
             tdata[2] = BaudCode;
             LogPrint("QCA NVM: patched TAG 17 HCI [0]: %02x->%02x, [2] baud: %u->%u\n",
                      old0, tdata[0], old2, tdata[2]);
         } else if (tagId == EDL_TAG_ID_DEEP_SLEEP && tagLen >= 1) {
             /* Disable deep sleep (bit 0) so WCN3990 stays responsive without IBS wake pulses */
             UCHAR old0 = tdata[0];
-            tdata[0] &= (UCHAR)~0x01u;
+            tdata[0] &= 0xFEu;
             LogPrint("QCA NVM: patched TAG 27 DEEP_SLEEP: %02x->%02x\n", old0, tdata[0]);
         }
         idx += 12u + (ULONG)tagLen;
