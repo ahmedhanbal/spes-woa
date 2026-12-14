@@ -20,7 +20,7 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Headphone jack: output, inline mic, plug detection
 - [x] Second microphone (`AMIC3`), for less background noise
 - [x] GPU above 600 MHz: verified 785 and 1025 MHz with `rpm.gpu` (kept at 1025 MHz)
-- [ ] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
+- [x] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
 - [x] Sleep / display-off: OLED off on power lock (`powerlock.exe`) and idle timeout (2 min battery / 5 min AC), wakes cleanly via `SpesGpuW` `BlPanel` without `0x14F`
 
 ## Later, hard
