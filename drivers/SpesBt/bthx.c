@@ -65,8 +65,9 @@ static VOID BthxDeliverPacket(PDEVICE_CONTEXT Ctx, UCHAR Type, const UCHAR *Data
     }
 
     WdfSpinLockAcquire(Ctx->RxLock);
-    st = WdfIoQueueRetrieveNextRequest(q, &req);
-    if (!NT_SUCCESS(st)) {
+    if (ring->Count == 0 && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(q, &req))) {
+        /* Deliver directly in strict FIFO order */
+    } else {
         req = NULL;
         (VOID)PktQueuePush(ring, Type, Data, Len);
     }
@@ -149,25 +150,64 @@ static VOID H4FeedBytes(PDEVICE_CONTEXT Ctx, const UCHAR *Bytes, ULONG Count)
     }
 }
 
+/* Drain queued HCI packets into pending READ_HCI requests on the RX thread (flat loop, no stack recursion). */
+static VOID BthxDrainOneQueue(PDEVICE_CONTEXT Ctx, UCHAR Type)
+{
+    WDFQUEUE q = (Type == HciPacketEvent) ? Ctx->ReadEventQueue : Ctx->ReadDataQueue;
+    PHCI_PACKET_QUEUE ring = (Type == HciPacketEvent) ? &Ctx->EventQ : &Ctx->DataQ;
+    UCHAR pktBuf[BT_MAX_PKT_SIZE];
+
+    for (;;) {
+        WDFREQUEST req = NULL;
+        UCHAR pktType = 0;
+        ULONG pktLen = 0;
+
+        WdfSpinLockAcquire(Ctx->RxLock);
+        if (ring->Count > 0 && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(q, &req))) {
+            HCI_PACKET_SLOT *s = &ring->Slots[ring->Head];
+            pktType = s->Type;
+            pktLen = s->Len;
+            RtlCopyMemory(pktBuf, s->Data, pktLen);
+            ring->Head = (ring->Head + 1u) % BT_RX_RING_SLOTS;
+            ring->Count--;
+        } else {
+            req = NULL;
+        }
+        WdfSpinLockRelease(Ctx->RxLock);
+
+        if (req == NULL) {
+            break;
+        }
+        CompleteReadRequest(req, pktType, pktBuf, pktLen);
+    }
+}
+
 /* ---- Background UART RX Pump Thread ------------------------------------ */
 
 static VOID BthxRxThreadProc(PVOID StartContext)
 {
     PDEVICE_CONTEXT ctx = (PDEVICE_CONTEXT)StartContext;
     UCHAR buf[256];
+    PVOID waitObjs[2];
     LARGE_INTEGER shortSleep;
 
-    /* 500 microseconds idle poll; 0 wait while bytes are arriving */
+    waitObjs[0] = &ctx->StopEvent;
+    waitObjs[1] = &ctx->RxKickEvent;
+
+    /* 500 microseconds idle poll; 0 wait while bytes or queued packets are arriving */
     shortSleep.QuadPart = -5000LL;
 
     LogPrint("RX thread started\n");
     while (!InterlockedCompareExchange(&ctx->Stopping, 0, 0)) {
-        ULONG n = UartReadPoll(&ctx->Uart, buf, sizeof(buf));
+        ULONG n;
+        BthxDrainOneQueue(ctx, HciPacketEvent);
+        BthxDrainOneQueue(ctx, HciPacketAclData);
+        n = UartReadPoll(&ctx->Uart, buf, sizeof(buf));
         if (n > 0) {
             H4FeedBytes(ctx, buf, n);
             continue;
         }
-        KeWaitForSingleObject(&ctx->StopEvent, Executive, KernelMode, FALSE, &shortSleep);
+        KeWaitForMultipleObjects(2, waitObjs, WaitAny, Executive, KernelMode, FALSE, &shortSleep, NULL);
     }
     LogPrint("RX thread exiting (tx cmd=%u acl=%u | rx evt=%u acl=%u ibs=%u dropE=%u dropD=%u)\n",
              ctx->CntCmdTx, ctx->CntAclTx, ctx->CntEvtRx, ctx->CntAclRx,
@@ -221,6 +261,7 @@ NTSTATUS BthxInitQueues(PDEVICE_CONTEXT Ctx)
 
     KeInitializeMutex(&Ctx->TxMutex, 0);
     KeInitializeEvent(&Ctx->StopEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&Ctx->RxKickEvent, SynchronizationEvent, FALSE);
 
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
     attrs.ParentObject = Ctx->Device;
@@ -361,39 +402,26 @@ VOID BthxEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
             if (ptype == HciPacketEvent || ptype == HciPacketAclData) {
                 WDFQUEUE q = (ptype == HciPacketEvent) ? ctx->ReadEventQueue : ctx->ReadDataQueue;
                 PHCI_PACKET_QUEUE ring = (ptype == HciPacketEvent) ? &ctx->EventQ : &ctx->DataQ;
-                BOOLEAN havePkt = FALSE;
-                ULONG outLen = 0;
+                BOOLEAN kick = FALSE;
 
+                /*
+                 * Always queue READ_HCI asynchronously and let BthxRxThreadProc complete it.
+                 * Completing synchronously here causes BTHMINI.sys's completion routine to
+                 * immediately resubmit READ_HCI on the same stack, overflowing the kernel stack
+                 * (0x2B PANIC_STACK_SWITCH) when a burst of HCI events/ACL packets is queued.
+                 */
                 WdfSpinLockAcquire(ctx->RxLock);
-                if (ring->Count > 0) {
-                    HCI_PACKET_SLOT *s = &ring->Slots[ring->Head];
-                    ULONG need = (ULONG)FIELD_OFFSET(BTHX_HCI_READ_WRITE_CONTEXT, Data) + s->Len;
-                    if (outSz >= need) {
-                        PBTHX_HCI_READ_WRITE_CONTEXT hci = (PBTHX_HCI_READ_WRITE_CONTEXT)outBuf;
-                        hci->Type = s->Type;
-                        hci->DataLen = s->Len;
-                        RtlCopyMemory(hci->Data, s->Data, s->Len);
-                        outLen = need;
-                        ring->Head = (ring->Head + 1u) % BT_RX_RING_SLOTS;
-                        ring->Count--;
-                        havePkt = TRUE;
-                        st = STATUS_SUCCESS;
-                    } else {
-                        havePkt = TRUE;
-                        outLen = 0;
-                        st = STATUS_BUFFER_TOO_SMALL;
-                    }
-                } else {
-                    st = WdfRequestForwardToIoQueue(Request, q);
+                st = WdfRequestForwardToIoQueue(Request, q);
+                if (NT_SUCCESS(st) && ring->Count > 0) {
+                    kick = TRUE;
                 }
                 WdfSpinLockRelease(ctx->RxLock);
 
-                if (havePkt) {
-                    WdfRequestCompleteWithInformation(Request, st, outLen);
-                    return;
+                if (kick) {
+                    KeSetEvent(&ctx->RxKickEvent, IO_NO_INCREMENT, FALSE);
                 }
                 if (NT_SUCCESS(st)) {
-                    return; /* pending in manual queue until RX packet arrives */
+                    return;
                 }
             }
         }

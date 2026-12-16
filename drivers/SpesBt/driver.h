@@ -105,6 +105,7 @@ typedef struct _DEVICE_CONTEXT {
     HANDLE           RxThreadHandle;
     PETHREAD         RxThreadObj;
     KEVENT           StopEvent;
+    KEVENT           RxKickEvent;
     volatile LONG    Stopping;
 
     /* Stats */
