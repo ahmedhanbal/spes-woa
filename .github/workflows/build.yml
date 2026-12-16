@@ -5,6 +5,7 @@ on:
     paths:
       - "drivers/**"
       - "tools/audio/**"
+      - "tools/venus/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 
@@ -84,6 +85,8 @@ jobs:
           if ($LASTEXITCODE) { throw "tvenus build failed" }
           cl /nologo /O2 /W3 /EHsc /LD tools\venus\SpesVenusMft.cpp /Fe:out\tvenus\SpesVenusMft.dll /link /DEF:tools\venus\SpesVenusMft.def mfplat.lib mfuuid.lib ole32.lib advapi32.lib
           if ($LASTEXITCODE) { throw "SpesVenusMft build failed" }
+          cl /nologo /O2 /W3 /EHsc tools\venus\mftest.cpp /Fe:out\tvenus\mftest.exe mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib
+          if ($LASTEXITCODE) { throw "mftest build failed" }
 
       - name: Package, catalog and test-sign
         shell: pwsh
