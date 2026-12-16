@@ -14,7 +14,7 @@
 #include "../spes_cfg.h"
 #include "../spes_wwan_if.h"
 
-#define SPES_WWAN_VERSION  "v0.1"
+#define SPES_WWAN_VERSION  "v0.2"
 #define SPES_WWAN_TAG      'wWpS'
 #define WWAN_LOG_PATH      SPES_LOG_PATH(L"SpesWwan.log")
 
@@ -45,6 +45,7 @@ typedef struct {
 static WDFDEVICE          g_Device;
 static NETADAPTER         g_Adapter;
 static WDFTIMER           g_Timer;
+static WDFWORKITEM        g_WorkItem;
 static WQUEUE             g_Tx, g_Rx;
 static RXQ_ENT           *g_Rxq;
 static KSPIN_LOCK         g_RxLock;
@@ -657,17 +658,25 @@ static VOID UpdateLinkState(const SPES_WWAN_CONFIG *Raw)
     }
 }
 
-static VOID EvtPollTimer(WDFTIMER Timer)
+static VOID EvtPollWork(WDFWORKITEM WorkItem)
 {
     SPES_WWAN_CONFIG cfg;
 
-    UNREFERENCED_PARAMETER(Timer);
+    UNREFERENCED_PARAMETER(WorkItem);
     if (!g_Attached) {
         TryAttachHost();
     }
     if (g_Attached && g_Host.GetCfgFn != NULL) {
         g_Host.GetCfgFn(&cfg);
         UpdateLinkState(&cfg);
+    }
+}
+
+static VOID EvtPollTimer(WDFTIMER Timer)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    if (g_WorkItem != NULL) {
+        WdfWorkItemEnqueue(g_WorkItem);
     }
 }
 
@@ -698,6 +707,9 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     if (g_Timer != NULL) {
         WdfTimerStop(g_Timer, TRUE);
     }
+    if (g_WorkItem != NULL) {
+        WdfWorkItemFlush(g_WorkItem);
+    }
     DetachHost();
     if (g_Adapter != NULL) {
         NetAdapterStop(g_Adapter);
@@ -717,6 +729,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     NET_ADAPTER_LINK_LAYER_ADDRESS mac;
     NET_ADAPTER_LINK_STATE linkState;
     WDF_TIMER_CONFIG tcfg;
+    WDF_WORKITEM_CONFIG wcfg;
     WDF_OBJECT_ATTRIBUTES tattrs;
     NTSTATUS st;
 
@@ -772,11 +785,15 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     NET_ADAPTER_LINK_STATE_INIT_DISCONNECTED(&linkState);
     NetAdapterSetLinkState(g_Adapter, &linkState);
 
-    WDF_TIMER_CONFIG_INIT_PERIODIC(&tcfg, EvtPollTimer, 1000);
-    tcfg.AutomaticSerialization = FALSE;
+    WDF_WORKITEM_CONFIG_INIT(&wcfg, EvtPollWork);
     WDF_OBJECT_ATTRIBUTES_INIT(&tattrs);
-    tattrs.ParentObject   = g_Device;
-    tattrs.ExecutionLevel = WdfExecutionLevelPassive;
+    tattrs.ParentObject = g_Device;
+    st = WdfWorkItemCreate(&wcfg, &tattrs, &g_WorkItem);
+    WLog("WdfWorkItemCreate: %08x\r\n", st);
+
+    WDF_TIMER_CONFIG_INIT_PERIODIC(&tcfg, EvtPollTimer, 1000);
+    WDF_OBJECT_ATTRIBUTES_INIT(&tattrs);
+    tattrs.ParentObject = g_Device;
     st = WdfTimerCreate(&tcfg, &tattrs, &g_Timer);
     WLog("EvtDeviceAdd ok (timer %08x)\r\n", st);
     return STATUS_SUCCESS;
