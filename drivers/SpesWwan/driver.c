@@ -14,7 +14,7 @@
 #include "../spes_cfg.h"
 #include "../spes_wwan_if.h"
 
-#define SPES_WWAN_VERSION  "v0.2"
+#define SPES_WWAN_VERSION  "v0.3"
 #define SPES_WWAN_TAG      'wWpS'
 #define WWAN_LOG_PATH      SPES_LOG_PATH(L"SpesWwan.log")
 
@@ -50,6 +50,7 @@ static WQUEUE             g_Tx, g_Rx;
 static RXQ_ENT           *g_Rxq;
 static KSPIN_LOCK         g_RxLock;
 static ULONG              g_RxHead, g_RxTail, g_RxDrop, g_RxPkts, g_TxPkts;
+static ULONG              g_ArpReplies, g_DhcpOffers, g_DhcpAcks, g_LastStatsLog;
 
 static PFILE_OBJECT       g_HostFile;
 static PDEVICE_OBJECT     g_HostDev;
@@ -193,10 +194,15 @@ static VOID OnWwanIp4Rx(PVOID Ctx, const UCHAR *Ip4, ULONG Len)
 static VOID HandleArp(const UCHAR *F, ULONG Len)
 {
     UCHAR rep[42];
+    UINT32 targetIp;
 
     if (Len < 42 || GetBe16(F + 14) != 1 || GetBe16(F + 16) != 0x0800 ||
         F[18] != 6 || F[19] != 4 || GetBe16(F + 20) != 1) {
         return;
+    }
+    targetIp = GetBe32(F + 38);
+    if (targetIp == 0 || (g_Cfg.LocalIp4 != 0 && targetIp == g_Cfg.LocalIp4)) {
+        return;                             /* never answer DAD probes for our own IP */
     }
     /* Ethernet header */
     RtlCopyMemory(rep, F + 22, 6);          /* dst = requester MAC */
@@ -211,6 +217,7 @@ static VOID HandleArp(const UCHAR *F, ULONG Len)
     RtlCopyMemory(rep + 28, F + 38, 4);     /* sender IP  = requested target IP */
     RtlCopyMemory(rep + 32, F + 22, 6);     /* target MAC = requester */
     RtlCopyMemory(rep + 38, F + 28, 4);     /* target IP  = requester IP */
+    g_ArpReplies++;
     RxPushEth(rep, sizeof(rep));
 }
 
@@ -260,8 +267,10 @@ static BOOLEAN HandleDhcp(const UCHAR *Ip, ULONG IpLen, ULONG Ihl)
     }
     if (msgType == 1) {
         replyType = 2; /* OFFER */
+        g_DhcpOffers++;
     } else if (msgType == 3) {
         replyType = 5; /* ACK */
+        g_DhcpAcks++;
     } else {
         return TRUE;
     }
@@ -409,6 +418,7 @@ static void EvtRxCancel(NETPACKETQUEUE Queue)
     UINT32 i;
 
     UNREFERENCED_PARAMETER(Queue);
+    InterlockedExchange(&g_Rx.Notify, 0);
     for (i = pr->NextIndex; i != pr->EndIndex; i = NetRingIncrementIndex(pr, i)) {
         NetRingGetPacketAtIndex(pr, i)->Ignore = 1;
     }
@@ -614,10 +624,11 @@ static VOID UpdateLinkState(const SPES_WWAN_CONFIG *Raw)
     NET_ADAPTER_LINK_STATE st;
 
     if (c.Up && c.LocalIp4 != 0) {
-        if (c.MaskIp4 == 0) {
+        if (c.MaskIp4 == 0 || c.MaskIp4 == 0xFFFFFFFFu) {
             c.MaskIp4 = 0xFFFFFFFCu;
         }
-        if (c.GwIp4 == 0 || c.GwIp4 == c.LocalIp4) {
+        if (c.GwIp4 == 0 || c.GwIp4 == c.LocalIp4 ||
+            (c.LocalIp4 & c.MaskIp4) != (c.GwIp4 & c.MaskIp4)) {
             c.GwIp4 = c.LocalIp4 ^ 1u;
         }
         if (c.Dns1Ip4 == 0) {
@@ -667,8 +678,15 @@ static VOID EvtPollWork(WDFWORKITEM WorkItem)
         TryAttachHost();
     }
     if (g_Attached && g_Host.GetCfgFn != NULL) {
+        ULONG tot;
         g_Host.GetCfgFn(&cfg);
         UpdateLinkState(&cfg);
+        tot = g_DhcpOffers + g_DhcpAcks + g_ArpReplies;
+        if (tot != g_LastStatsLog && tot <= 16) {
+            g_LastStatsLog = tot;
+            WLog("stats: dhcp_offer=%u dhcp_ack=%u arp=%u tx=%u rx=%u\r\n",
+                 g_DhcpOffers, g_DhcpAcks, g_ArpReplies, g_TxPkts, g_RxPkts);
+        }
     }
 }
 
@@ -711,9 +729,6 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
         WdfWorkItemFlush(g_WorkItem);
     }
     DetachHost();
-    if (g_Adapter != NULL) {
-        NetAdapterStop(g_Adapter);
-    }
     return STATUS_SUCCESS;
 }
 
