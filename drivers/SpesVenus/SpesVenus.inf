@@ -1,0 +1,57 @@
+;
+; SpesVenus.inf - Qualcomm Venus VPU hardware video decoder for Redmi Note 11 (spes, SM6225)
+; Root-enumerated KMDF driver exposing \\.\SpesVenus.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesVenus.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesVenus.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesVenus_Device, Root\SpesVenus
+
+[SpesVenus_Device.NT]
+CopyFiles = SpesVenus_CopyFiles
+
+[SpesVenus_CopyFiles]
+SpesVenus.sys
+
+[SpesVenus_Device.NT.Services]
+AddService = SpesVenus, 0x00000002, SpesVenus_Service
+
+[SpesVenus_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesVenus.sys
+
+[SpesVenus_Device.NT.Wdf]
+KmdfService = SpesVenus, SpesVenus_WdfSection
+
+[SpesVenus_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesVenus Installation Disk"
+DeviceDesc       = "Qualcomm Venus Video Decoder (Redmi Note 11)"
+ServiceName      = "SpesVenus"

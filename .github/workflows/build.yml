@@ -48,6 +48,8 @@ jobs:
           if ($LASTEXITCODE) { throw "SpesSpeaker build failed" }
           msbuild drivers\SpesBt\SpesBt.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
           if ($LASTEXITCODE) { throw "SpesBt build failed" }
+          msbuild drivers\SpesVenus\SpesVenus.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesVenus build failed" }
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -86,7 +88,7 @@ jobs:
           # Windows on the phone boots with its clock at 2022: keep the cert valid from 2015
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=spes-woa test signing" -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date "2015-01-01") -NotAfter (Get-Date "2045-01-01")
 
-          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesWwan", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW", "SpesAudio", "SpesSpeaker", "SpesBt", "SpesVhf")) {
+          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesWwan", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW", "SpesAudio", "SpesSpeaker", "SpesBt", "SpesVenus", "SpesVhf")) {
             $out = "out\$name"
             New-Item -ItemType Directory -Force $out | Out-Null
             $sys = "drivers\$name\ARM64\Release\$name.sys"
@@ -190,3 +192,8 @@ jobs:
         with:
           name: SpesBt-arm64
           path: out/SpesBt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesVenus-arm64
+          path: out/SpesVenus
