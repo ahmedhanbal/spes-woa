@@ -8,7 +8,7 @@
  */
 #include "venus.h"
 
-#define SPES_VENUS_VERSION      "v0.5"
+#define SPES_VENUS_VERSION      "v0.6"
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
 /* Hardware bases from spes.dts */
@@ -763,7 +763,7 @@ static BOOLEAN InitVenusHfi(VOID)
     PHYSICAL_ADDRESS lo, hi, bound;
     HFI_QTABLE_HDR *tbl;
     ULONG i, tblSize, status = 0, ver;
-    UCHAR pkt[4096];
+    static UCHAR pkt[4096];
     ULONG pktBytes = 0;
 
     VLog("--- initializing AR50_LITE HFI queues ---\r\n");

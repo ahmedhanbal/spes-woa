@@ -27,6 +27,31 @@ static const WCHAR kMftName[]    = L"Qualcomm Venus Hardware Video Decoder (spes
 static HMODULE     g_Module      = nullptr;
 static LONG        g_DllRefCount = 0;
 
+static void MftLog(const char *Fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, Fmt);
+    StringCchVPrintfA(buf, ARRAYSIZE(buf), Fmt, ap);
+    va_end(ap);
+    OutputDebugStringA(buf);
+    HANDLE h = CreateFileW(L"C:\\Windows\\Logs\\spes\\SpesVenusMft.log", FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD w = 0;
+        WriteFile(h, buf, (DWORD)strlen(buf), &w, NULL);
+        CloseHandle(h);
+    }
+}
+
+static bool IsSupportedFrameSize(UINT32 W, UINT32 H)
+{
+    if (W == 0 && H == 0) return true; /* unspecified until SPS */
+    if (W < 128 || H < 128 || W > 1920 || H > 1920) return false;
+    UINT32 mbs = ((W + 15u) / 16u) * ((H + 15u) / 16u);
+    return mbs <= 8160u; /* AR50_LITE max = 1920x1088 (8160 MBs) */
+}
+
 static ULONG SubtypeToVenusCodec(const GUID &Sub)
 {
     if (IsEqualGUID(Sub, MFVideoFormat_H264)) return VENUS_CODEC_H264;
@@ -45,7 +70,7 @@ public:
     SpesVenusMft() : m_Ref(1), m_Dev(INVALID_HANDLE_VALUE), m_Codec(0),
                      m_Width(0), m_Height(0), m_OutWidth(0), m_OutHeight(0),
                      m_FpsNum(30), m_FpsDen(1), m_SessionOpen(false), m_Draining(false),
-                     m_SentSeqHdr(false), m_InType(nullptr), m_OutType(nullptr),
+                     m_SentSeqHdr(false), m_HasPendingFrame(false), m_InType(nullptr), m_OutType(nullptr),
                      m_FramesOut(0)
     {
         InitializeCriticalSection(&m_Cs);
@@ -195,6 +220,12 @@ public:
             LeaveCriticalSection(&m_Cs);
             return MF_E_INVALIDMEDIATYPE;
         }
+        UINT32 chkW = 0, chkH = 0;
+        MFGetAttributeSize(Type, MF_MT_FRAME_SIZE, &chkW, &chkH);
+        if (!IsSupportedFrameSize(chkW, chkH)) {
+            LeaveCriticalSection(&m_Cs);
+            return MF_E_INVALIDMEDIATYPE;
+        }
         if (Flags & MFT_SET_TYPE_TEST_ONLY) {
             LeaveCriticalSection(&m_Cs);
             return S_OK;
@@ -304,6 +335,7 @@ public:
             }
             m_Draining = false;
             m_SentSeqHdr = false;
+            m_HasPendingFrame = false;
             break;
         case MFT_MESSAGE_COMMAND_DRAIN:
             if (m_SessionOpen && m_Dev != INVALID_HANDLE_VALUE) {
@@ -395,23 +427,40 @@ public:
 
         DWORD br = 0;
         VENUS_DECODE_OUT_HDR *oh = reinterpret_cast<VENUS_DECODE_OUT_HDR *>(m_OutScratch.data());
-        oh->Status = 1;
-        if (!DeviceIoControl(m_Dev, IOCTL_VENUS_DECODE_OUT, NULL, 0,
-                             m_OutScratch.data(), (DWORD)m_OutScratch.size(), &br, NULL)) {
-            LeaveCriticalSection(&m_Cs);
-            return MF_E_TRANSFORM_NEED_MORE_INPUT;
-        }
-        if (oh->Status != 0) {
-            if (oh->Status == 2) m_Draining = false;
-            LeaveCriticalSection(&m_Cs);
-            return MF_E_TRANSFORM_NEED_MORE_INPUT;
+        if (!m_HasPendingFrame) {
+            int maxTries = m_Draining ? 40 : 1;
+            oh->Status = 1;
+            for (int t = 0; t < maxTries; t++) {
+                if (!DeviceIoControl(m_Dev, IOCTL_VENUS_DECODE_OUT, NULL, 0,
+                                     m_OutScratch.data(), (DWORD)m_OutScratch.size(), &br, NULL)) {
+                    LeaveCriticalSection(&m_Cs);
+                    return MF_E_TRANSFORM_NEED_MORE_INPUT;
+                }
+                if (oh->Status == 0) {
+                    break;
+                }
+                if (oh->Status == 2) {
+                    m_Draining = false;
+                    LeaveCriticalSection(&m_Cs);
+                    return MF_E_TRANSFORM_NEED_MORE_INPUT;
+                }
+                if (t + 1 < maxTries) Sleep(5);
+            }
+            if (oh->Status != 0) {
+                if (m_Draining) m_Draining = false;
+                LeaveCriticalSection(&m_Cs);
+                return MF_E_TRANSFORM_NEED_MORE_INPUT;
+            }
         }
 
-        /* Handle dynamic resolution change cleanly */
+        /* Handle dynamic resolution change cleanly (cache this frame across STREAM_CHANGE) */
         if (oh->Width > 0 && oh->Height > 0 && (oh->Width != m_OutWidth || oh->Height != m_OutHeight)) {
             m_OutWidth  = oh->Width;
             m_OutHeight = oh->Height;
-            /* Caller will re-query GetOutputAvailableType & SetOutputType; we still deliver this frame if buffer fits */
+            m_HasPendingFrame = true;
+            OutBufs[0].dwStatus = MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE;
+            LeaveCriticalSection(&m_Cs);
+            return MF_E_TRANSFORM_STREAM_CHANGE;
         }
 
         UINT32 w = oh->Width ? oh->Width : m_OutWidth;
@@ -420,12 +469,13 @@ public:
 
         IMFSample *sample = OutBufs[0].pSample;
         if (!sample) {
+            m_HasPendingFrame = true;
             LeaveCriticalSection(&m_Cs);
             return E_INVALIDARG;
         }
         IMFMediaBuffer *mb = nullptr;
         HRESULT hr = sample->GetBufferByIndex(0, &mb);
-        if (FAILED(hr)) { LeaveCriticalSection(&m_Cs); return hr; }
+        if (FAILED(hr)) { m_HasPendingFrame = true; LeaveCriticalSection(&m_Cs); return hr; }
 
         BYTE *dst = nullptr;
         DWORD maxLen = 0;
@@ -434,6 +484,7 @@ public:
             if (maxLen < needBytes) {
                 mb->Unlock();
                 mb->Release();
+                m_HasPendingFrame = true;
                 OutBufs[0].dwStatus = MFT_OUTPUT_DATA_BUFFER_FORMAT_CHANGE;
                 LeaveCriticalSection(&m_Cs);
                 return MF_E_TRANSFORM_STREAM_CHANGE;
@@ -449,6 +500,7 @@ public:
             }
             mb->SetCurrentLength(needBytes);
             mb->Unlock();
+            m_HasPendingFrame = false;
         }
         mb->Release();
 
@@ -478,6 +530,9 @@ private:
             return false;
         }
         m_SessionOpen = true;
+        m_FramesOut = 0;
+        m_HasPendingFrame = false;
+        MftLog("SpesVenusMft: OPEN codec=0x%lx %ux%u (pid=%lu)\r\n", m_Codec, m_Width, m_Height, GetCurrentProcessId());
         return true;
     }
 
@@ -487,11 +542,13 @@ private:
             if (m_SessionOpen) {
                 DWORD br = 0;
                 DeviceIoControl(m_Dev, IOCTL_VENUS_CLOSE, NULL, 0, NULL, 0, &br, NULL);
+                MftLog("SpesVenusMft: CLOSE frames=%lu (pid=%lu)\r\n", m_FramesOut, GetCurrentProcessId());
                 m_SessionOpen = false;
             }
             CloseHandle(m_Dev);
             m_Dev = INVALID_HANDLE_VALUE;
         }
+        m_HasPendingFrame = false;
     }
 
     LONG                m_Ref;
@@ -500,7 +557,7 @@ private:
     ULONG               m_Codec;
     UINT32              m_Width, m_Height, m_OutWidth, m_OutHeight;
     UINT32              m_FpsNum, m_FpsDen;
-    bool                m_SessionOpen, m_Draining, m_SentSeqHdr;
+    bool                m_SessionOpen, m_Draining, m_SentSeqHdr, m_HasPendingFrame;
     IMFMediaType       *m_InType, *m_OutType;
     std::vector<BYTE>   m_SeqHdr, m_InScratch, m_OutScratch;
     ULONG               m_FramesOut;

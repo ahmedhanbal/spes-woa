@@ -7,9 +7,9 @@
 #define VENUS_MAX_IN_BUFS       4u
 #define VENUS_IN_BUF_SIZE       (1024u * 1024u)
 #define VENUS_MAX_DPB_BUFS      18u
-#define VENUS_MAX_OPB_BUFS      8u
+#define VENUS_MAX_OPB_BUFS      18u
 #define VENUS_MAX_INT_BUFS      16u
-#define VENUS_READY_Q_CAP       16u
+#define VENUS_READY_Q_CAP       24u
 #define NUM_MBS_720P            (((1280u + 15u) >> 4) * ((736u + 15u) >> 4))
 
 #define ALIGN_UP(x, a)          (((x) + ((a) - 1u)) & ~((a) - 1u))
@@ -267,7 +267,7 @@ static VOID QueueEmptyBuf(ULONG Sid, DMA_BUF *B, ULONG FilledLen, ULONGLONG TsUs
 
 static UCHAR g_RxPkt[4096];
 
-static VOID PumpMessages(ULONG MaxPollMs)
+static VOID PumpMessages(ULONG MaxPollMs, BOOLEAN StopOnFrame)
 {
     ULONG pktBytes = 0, elapsed = 0;
 
@@ -434,14 +434,17 @@ static VOID PumpMessages(ULONG MaxPollMs)
         if (g_Sess.WaitMsgType != 0 && g_Sess.WaitDone) {
             break;
         }
+        if (StopOnFrame && (g_Sess.ReadyHead != g_Sess.ReadyTail || g_Sess.EosReached || g_Sess.PendingSeqChange)) {
+            break;
+        }
         if (elapsed >= MaxPollMs && !gotAny) {
             break;
         }
         if (MaxPollMs == 0) {
             break;
         }
-        DelayMs(2);
-        elapsed += 2;
+        DelayMs(1);
+        elapsed += 1;
     }
 }
 
@@ -450,7 +453,7 @@ static BOOLEAN WaitForMsg(ULONG MsgType, ULONG TimeoutMs)
     g_Sess.WaitMsgType = MsgType;
     g_Sess.WaitDone    = FALSE;
     g_Sess.WaitErr     = 0xFFFFFFFFu;
-    PumpMessages(TimeoutMs);
+    PumpMessages(TimeoutMs, FALSE);
     g_Sess.WaitMsgType = 0;
     return g_Sess.WaitDone && (g_Sess.WaitErr == 0);
 }
@@ -532,7 +535,6 @@ static VOID ConfigureOutputProps(ULONG W, ULONG H, ULONG DpbCnt, ULONG OpbCnt)
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_WORK_MODE, &wm, 1);
 
     fs[0] = HFI_BUFFER_INPUT;   fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
-    fs[0] = HFI_BUFFER_OUTPUT;  fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
 
     fmt[0] = HFI_BUFFER_OUTPUT2; fmt[1] = HFI_COLOR_FORMAT_NV12;
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_UNCOMPRESSED_FMT_SEL, fmt, 2);
@@ -545,7 +547,6 @@ static VOID ConfigureOutputProps(ULONG W, ULONG H, ULONG DpbCnt, ULONG OpbCnt)
 
     fs[0] = HFI_BUFFER_OUTPUT2; fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
 
-    sz[0] = HFI_BUFFER_INPUT;   sz[1] = VENUS_IN_BUF_SIZE; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
     sz[0] = HFI_BUFFER_OUTPUT2; sz[1] = g_Sess.Nv12Size;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
     sz[0] = HFI_BUFFER_OUTPUT;  sz[1] = g_Sess.UbwcSize;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
 
@@ -559,7 +560,7 @@ static VOID ConfigureOutputProps(ULONG W, ULONG H, ULONG DpbCnt, ULONG OpbCnt)
 
 static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, ULONG FwMinCnt)
 {
-    ULONG i, dpbCnt, opbCnt = 6u;
+    ULONG i, dpbCnt, opbCnt;
 
     /* Free previous DPB/OPB buffers if any */
     for (i = 0; i < g_Sess.DpbCount; i++) FreeDma(&g_Sess.DpbBufs[i]);
@@ -570,8 +571,10 @@ static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, U
 
     g_Sess.CropW = CropW;
     g_Sess.CropH = CropH;
-    dpbCnt = max(FwMinCnt + 2u, 8u);
+    dpbCnt = max(FwMinCnt + 2u, 10u);
     if (dpbCnt > VENUS_MAX_DPB_BUFS) dpbCnt = VENUS_MAX_DPB_BUFS;
+    opbCnt = max(FwMinCnt, 8u);
+    if (opbCnt > VENUS_MAX_OPB_BUFS) opbCnt = VENUS_MAX_OPB_BUFS;
 
     ConfigureOutputProps(NewW, NewH, dpbCnt, opbCnt);
     ReleaseScratchIntBufs();
@@ -580,7 +583,12 @@ static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, U
     if (g_Sess.FwMinDpb > dpbCnt && g_Sess.FwMinDpb <= VENUS_MAX_DPB_BUFS) {
         ULONG cnt[3];
         dpbCnt = g_Sess.FwMinDpb;
-        cnt[0] = HFI_BUFFER_OUTPUT; cnt[1] = dpbCnt; cnt[2] = dpbCnt;
+        if (opbCnt < g_Sess.FwMinDpb && g_Sess.FwMinDpb <= VENUS_MAX_OPB_BUFS) {
+            opbCnt = g_Sess.FwMinDpb;
+        }
+        cnt[0] = HFI_BUFFER_OUTPUT;  cnt[1] = dpbCnt; cnt[2] = dpbCnt;
+        SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
+        cnt[0] = HFI_BUFFER_OUTPUT2; cnt[1] = opbCnt; cnt[2] = opbCnt;
         SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
     }
 
@@ -604,7 +612,7 @@ static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, U
         QueueFillBuf(g_Sess.Sid, 1u, &g_Sess.OpbBufs[i], i);
     }
     g_Sess.SeqConfigured = TRUE;
-    PumpMessages(20);
+    PumpMessages(10, TRUE);
 }
 
 static VOID ProcessPendingSeqChange(VOID)
@@ -665,6 +673,11 @@ static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In,
         Out->Status = 1;
         return FALSE;
     }
+    if (g_Sess.Active && g_Sess.OwnerFile != FileObj) {
+        VLog("  OpenSession rejected: busy by another handle\r\n");
+        Out->Status = 6;
+        return FALSE;
+    }
     CloseSessionLocked();
 
     g_Sess.Sid       = 1u;
@@ -686,7 +699,7 @@ static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In,
     }
 
     g_Sess.Active = TRUE;
-    ConfigureOutputProps(initW, initH, 8u, 6u);
+    ConfigureOutputProps(initW, initH, 18u, 18u);
     QueryAndAllocIntBufs(TRUE);
 
     SendSessCmdSimple(g_Sess.Sid, HFI_CMD_SESSION_LOAD_RESOURCES);
@@ -788,14 +801,14 @@ NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T
         }
         /* Find a free input buffer (wait up to 200 ms pumping HFI) */
         while (waitMs <= 200u) {
-            PumpMessages(0);
+            PumpMessages(0, FALSE);
             ProcessPendingSeqChange();
             for (i = 0; i < VENUS_MAX_IN_BUFS; i++) {
                 if (!g_Sess.InBufs[i].InFw) { slot = i; break; }
             }
             if (slot != MAXULONG) break;
-            DelayMs(2);
-            waitMs += 2;
+            DelayMs(1);
+            waitMs += 1;
         }
         if (slot == MAXULONG) {
             ReleaseLock();
@@ -808,7 +821,7 @@ NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T
         QueueEmptyBuf(g_Sess.Sid, &g_Sess.InBufs[slot], ih->DataLen, ih->TimestampUs, ih->Flags, slot);
         g_Sess.FramesIn++;
         /* Give Venus a moment to emit SEQ_CHANGED on the very first SPS/PPS frame */
-        PumpMessages(g_Sess.SeqConfigured ? 2u : 50u);
+        PumpMessages(g_Sess.SeqConfigured ? 0u : 50u, TRUE);
         ProcessPendingSeqChange();
         ReleaseLock();
         return STATUS_SUCCESS;
@@ -822,7 +835,7 @@ NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T
         }
         oh = (VENUS_DECODE_OUT_HDR *)OutBuf;
         RtlZeroMemory(oh, sizeof(*oh));
-        PumpMessages(g_Sess.ReadyHead == g_Sess.ReadyTail ? 10u : 0u);
+        PumpMessages(g_Sess.ReadyHead == g_Sess.ReadyTail ? 4u : 0u, TRUE);
         ProcessPendingSeqChange();
         if (g_Sess.ReadyHead != g_Sess.ReadyTail) {
             READY_FRAME rf = g_Sess.ReadyQ[g_Sess.ReadyHead % VENUS_READY_Q_CAP];
