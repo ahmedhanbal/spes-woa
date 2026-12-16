@@ -73,6 +73,7 @@ BOOLEAN        IpaSetup(VOID);                                                  
 BOOLEAN        IpaModemStart(UINT32 UlAgg, UINT32 DlAgg);                        /* ipa.c */
 BOOLEAN        IpaTxIp4(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len);              /* ipa.c */
 BOOLEAN        IpaPoll(VOID);                                                    /* ipa.c */
+VOID           IpaDebugDump(CONST CHAR8 *Tag);                                   /* ipa.c */
 VOID           IpaSummary(VOID);                                                 /* ipa.c */
 extern BOOLEAN gIpaFwRunning;                   /* ModemPas.c: GSI firmware enabled this boot */
 extern BOOLEAN gIpaReady;                       /* ipa.c: AP IPA/GSI setup complete */

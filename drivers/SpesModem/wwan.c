@@ -174,6 +174,7 @@ STATIC CHAR8   mApn[64];
 STATIC UINT32  mLocalIp4, mMaskIp4, mGwIp4, mDns1Ip4, mDns2Ip4, mMtu;
 STATIC UINT16  mPingSent, mPingReplies, mOtherIp4Rx;
 STATIC UINTN   mLastPingMs, mPingTxMs[8];
+STATIC BOOLEAN mDiagDumped;
 
 STATIC CONST CHAR8 *GetApn(VOID)
 {
@@ -215,20 +216,24 @@ STATIC UINTN mFmtTry;
 STATIC VOID SetDataFormat(VOID)
 {
   CONST DATA_FMT *f = &mFmt[mFmtTry];
+  UINT32 wantAgg = SpesRegGetDword (MODEM_PARAMS, L"DataAgg", 99);
+  UINT32 agg = (mFmtTry == 0 && wantAgg != 99) ? wantAgg : f->Agg;
+  UINT32 dlPkt = (agg != 0) ? (f->DlPkt ? f->DlPkt : 10u) : 0u;
+  UINT32 dlSize = (agg != 0) ? (f->DlSize ? f->DlSize : 8192u) : 0u;
   UINT8 t[80];
   UINT16 n = 0;
 
   n = PutU32 (t, n, 0x11, 2);                     /* link layer: raw IP */
-  if (f->Agg != 0) {
-    n = PutU32 (t, n, 0x12, f->Agg);              /* UL aggregation protocol */
-    n = PutU32 (t, n, 0x13, f->Agg);              /* DL aggregation protocol */
-    n = PutU32 (t, n, 0x15, f->DlPkt);            /* DL max datagrams */
-    n = PutU32 (t, n, 0x16, f->DlSize);           /* DL max size */
+  if (agg != 0) {
+    n = PutU32 (t, n, 0x12, agg);                 /* UL aggregation protocol */
+    n = PutU32 (t, n, 0x13, agg);                 /* DL aggregation protocol */
+    n = PutU32 (t, n, 0x15, dlPkt);               /* DL max datagrams */
+    n = PutU32 (t, n, 0x16, dlSize);              /* DL max size */
   }
   t[n] = 0x17; *(UINT16 *)(t + n + 1) = 8;
   *(UINT32 *)(t + n + 3) = EP_TYPE_EMBEDDED; *(UINT32 *)(t + n + 7) = EP_IFACE; n = (UINT16)(n + 11);
   mFormatSent = TRUE;
-  Out ("  wwan: WDA SET_DATA_FORMAT try %u: %a, endpoint embedded/%u\r\n", (UINT32)mFmtTry, f->Name, EP_IFACE);
+  Out ("  wwan: WDA SET_DATA_FORMAT try %u: agg=%u (%a), endpoint embedded/%u\r\n", (UINT32)mFmtTry, agg, f->Name, EP_IFACE);
   Send (CL_WDA, WDA_SET_DATA_FORMAT, t, n);
 }
 
@@ -534,6 +539,10 @@ VOID WwanPoll(VOID)
     mLastPingMs = now;
     mPingSent++;
     SendIcmpPing ((mPingSent == 4 && mDns1Ip4 != 0) ? mDns1Ip4 : 0x08080808u, mPingSent);
+  }
+  if (mLocalIp4 != 0 && mPingSent >= 5 && !mDiagDumped && now - mLastPingMs >= 3000) {
+    mDiagDumped = TRUE;
+    IpaDebugDump ("after_pings");
   }
   if (now - mLastPoll >= POLL_MS) {
     mLastPoll = now;

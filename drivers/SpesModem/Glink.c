@@ -643,6 +643,7 @@ VOID GlinkQrtrSpike(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
       mLastStatus = mNowMs;
       Out ("  t=%u.%03u status: slave-kernel %08x, glink rx %u tx %u, %u services, WLFW: %a\r\n", T,
            gModemState != NULL ? *gModemState : 0, (UINT32)mRxMsgs, (UINT32)mTxMsgs, (UINT32)mSrvCount, WlfwStep ());
+      IpaSummary ();
     }
     if (mRx == NULL && mRxMsgs == 0) {
       mRx = SmemPrivGet (part, SMEM_GLINK_FIFO_RX, &sz);

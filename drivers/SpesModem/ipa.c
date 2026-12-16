@@ -152,6 +152,7 @@
 #define IPA_EP_SEQ(e)         (0x083Cu + IPA_EP_STRIDE * (e))
 #define IPA_EP_STATUS(e)      (0x0840u + IPA_EP_STRIDE * (e))
 
+#define IPA_IRQ_STTS_EE0      0x3008u
 #define IPA_IRQ_EN_EE0        0x300Cu
 #define IPA_IRQ_CLR_EE0       0x3010u
 #define IPA_IRQ_SUSP_EN_EE0   0x3034u
@@ -274,7 +275,7 @@ STATIC UINT32          mTxSlot;
 STATIC UINT32          mUlAgg;
 STATIC UINT32          mDlAgg;
 STATIC BOOLEAN         mModemStarted;
-STATIC UINTN           mTxPkts, mRxPkts, mRxEvents, mLanEvents;
+STATIC UINTN           mTxPkts, mTxEvents, mRxPkts, mRxEvents, mLanEvents;
 
 /* Track which buffer index each posted RX TRE refers to */
 STATIC UINT8           mLanTreBuf[RING_ELEMS];
@@ -591,17 +592,23 @@ STATIC VOID IpaProgramModemEndpoints(UINT32 UlAgg, UINT32 DlAgg)
   BOOLEAN qmapDl = (DlAgg == 5 || DlAgg == 8 || DlAgg == 9);
   BOOLEAN csumUl = (UlAgg == 8 || UlAgg == 9);
   BOOLEAN csumDl = (DlAgg == 8 || DlAgg == 9);
+  UINT32 txMode  = SpesRegGetDword (MODEM_PARAMS, L"IpaTxMode", 0);
 
   /* EP 1: AP_MODEM_TX (toward IPA, ch 0) */
   IpaW (IPA_EP_CFG (EP_AP_MODEM_TX), csumUl ? ((1u << 1) | (1u << 3)) : 0u);
   IpaW (IPA_EP_NAT (EP_AP_MODEM_TX), 0);
   IpaW (IPA_EP_HDR (EP_AP_MODEM_TX), qmapUl ? ((csumUl ? 8u : 4u) | (1u << 6)) : 0u);
   IpaW (IPA_EP_HDR_EXT (EP_AP_MODEM_TX), qmapUl ? 1u : 0u);
-  IpaW (IPA_EP_MODE (EP_AP_MODEM_TX), 0);                        /* IPA_BASIC */
-  IpaW (IPA_EP_AGGR (EP_AP_MODEM_TX), 0);                        /* IPA_BYPASS_AGGR */
+  if (txMode == 1) {
+    IpaW (IPA_EP_MODE (EP_AP_MODEM_TX), 3u | (EP_MODEM_AP_RX << 4));   /* IPA_DMA -> ep 10 */
+    IpaW (IPA_EP_SEQ (EP_AP_MODEM_TX), 0x00u);                         /* IPA_SEQ_DMA */
+  } else {
+    IpaW (IPA_EP_MODE (EP_AP_MODEM_TX), 0);                            /* IPA_BASIC */
+    IpaW (IPA_EP_SEQ (EP_AP_MODEM_TX), 0x06u | (0x08u << 8));          /* 1_PASS_SKIP_LAST_UC | REP_DMA_PARSER */
+  }
+  IpaW (IPA_EP_AGGR (EP_AP_MODEM_TX), 0);                              /* IPA_BYPASS_AGGR */
   IpaW (IPA_EP_DEAGGR (EP_AP_MODEM_TX), 0);
   IpaW (IPA_EP_RSRC_GRP (EP_AP_MODEM_TX), 0);
-  IpaW (IPA_EP_SEQ (EP_AP_MODEM_TX), 0x06u | (0x08u << 8));      /* 1_PASS_SKIP_LAST_UC | REP_DMA_PARSER */
   IpaW (IPA_EP_STATUS (EP_AP_MODEM_TX), 1u | (EP_MODEM_AP_RX << 1));
 
   /* EP 9: AP_MODEM_RX (from IPA, ch 3) */
@@ -949,7 +956,17 @@ BOOLEAN IpaPoll(VOID)
     AP_CHAN *c = &mCh[CH_MODEM_TX];
     wp = EvR (CH_MODEM_TX, EV_CNTXT_4);
     hwEv = ((wp - (UINT32)c->EvPa) >> 4) & (RING_ELEMS - 1u);
-    if (hwEv != (c->EvIdx & (RING_ELEMS - 1u))) {
+    idx = c->EvIdx & (RING_ELEMS - 1u);
+    if (hwEv != idx) {
+      while (idx != hwEv) {
+        GSI_EVENT *ev = &c->EvVa[idx];
+        mTxEvents++;
+        if (mTxEvents <= 8) {
+          Out ("  ipa: tx_compl #%u len=%u code=%u type=%u ch=%u ptr=%08lx\r\n",
+               (UINT32)mTxEvents, ev->Len, ev->Code, ev->Type, ev->ChId, ev->XferPtr);
+        }
+        idx = (idx + 1u) & (RING_ELEMS - 1u);
+      }
       RingEvDb (CH_MODEM_TX, hwEv);
       busy = TRUE;
     }
@@ -1012,12 +1029,47 @@ BOOLEAN IpaPoll(VOID)
   return busy;
 }
 
+VOID IpaDebugDump(CONST CHAR8 *Tag)
+{
+  UINT32 i;
+  UINT64 *sram;
+
+  if (!gIpaReady) {
+    return;
+  }
+  Out ("  ipa[%a]: err=%08x irq=%08x route=%08x tx=%u txEv=%u rx=%u rxEv=%u lanEv=%u\r\n",
+       Tag, GsiR (GSI_CTRL_BASE + GSI_ERROR_LOG), IpaR (IPA_IRQ_STTS_EE0), IpaR (IPA_ROUTE),
+       (UINT32)mTxPkts, (UINT32)mTxEvents, (UINT32)mRxPkts, (UINT32)mRxEvents, (UINT32)mLanEvents);
+  for (i = 0; i < AP_CH_COUNT; i++) {
+    UINT32 c0 = ChR (i, CH_CNTXT_0), e0 = EvR (i, EV_CNTXT_0), e4 = EvR (i, EV_CNTXT_4);
+    Out ("    ch%u: st=%u evSt=%u tre=%u ev=%u wp=%08x (idx %u)\r\n",
+         i, (c0 >> 20) & 0xFu, (e0 >> 20) & 0xFu, mCh[i].TreIdx, mCh[i].EvIdx,
+         e4, ((e4 - (UINT32)mCh[i].EvPa) >> 4) & (RING_ELEMS - 1u));
+  }
+  Out ("    ep1(TX): cfg=%08x hdr=%08x hext=%08x mode=%08x seq=%08x stts=%08x\r\n",
+       IpaR (IPA_EP_CFG (EP_AP_MODEM_TX)), IpaR (IPA_EP_HDR (EP_AP_MODEM_TX)),
+       IpaR (IPA_EP_HDR_EXT (EP_AP_MODEM_TX)), IpaR (IPA_EP_MODE (EP_AP_MODEM_TX)),
+       IpaR (IPA_EP_SEQ (EP_AP_MODEM_TX)), IpaR (IPA_EP_STATUS (EP_AP_MODEM_TX)));
+  Out ("    ep9(RX): cfg=%08x hdr=%08x hext=%08x meta=%08x aggr=%08x stts=%08x\r\n",
+       IpaR (IPA_EP_CFG (EP_AP_MODEM_RX)), IpaR (IPA_EP_HDR (EP_AP_MODEM_RX)),
+       IpaR (IPA_EP_HDR_EXT (EP_AP_MODEM_RX)), IpaR (IPA_EP_HDR_META (EP_AP_MODEM_RX)),
+       IpaR (IPA_EP_AGGR (EP_AP_MODEM_RX)), IpaR (IPA_EP_STATUS (EP_AP_MODEM_RX)));
+  sram = (UINT64 *)MapPhys (IPA_SRAM_PA, IPA_SRAM_SIZE, FALSE);
+  if (sram != NULL) {
+    Out ("    sram v4_filt(0x290): %016lx %016lx %016lx %016lx (tblPa=%08lx)\r\n",
+         sram[0x290 / 8], sram[0x298 / 8], sram[0x2A0 / 8], sram[0x2A8 / 8], mDmaPa + OFF_TABLE_BUF);
+    Out ("    sram v4_rout(0x3a0): %016lx %016lx %016lx %016lx\r\n",
+         sram[0x3A0 / 8], sram[0x3A8 / 8], sram[0x3B0 / 8], sram[0x3B8 / 8]);
+    UnmapPhys (sram, IPA_SRAM_SIZE);
+  }
+}
+
 VOID IpaSummary(VOID)
 {
   if (!gIpaReady) {
     return;
   }
-  Out ("  ipa: ready=%u modem=%u ulAgg=%u dlAgg=%u tx=%u rx=%u rxEv=%u lanEv=%u err=%08x\r\n",
-       gIpaReady, mModemStarted, mUlAgg, mDlAgg, (UINT32)mTxPkts, (UINT32)mRxPkts,
-       (UINT32)mRxEvents, (UINT32)mLanEvents, GsiR (GSI_CTRL_BASE + GSI_ERROR_LOG));
+  Out ("  ipa: ready=%u modem=%u ulAgg=%u dlAgg=%u tx=%u txEv=%u rx=%u rxEv=%u lanEv=%u err=%08x irq=%08x\r\n",
+       gIpaReady, mModemStarted, mUlAgg, mDlAgg, (UINT32)mTxPkts, (UINT32)mTxEvents, (UINT32)mRxPkts,
+       (UINT32)mRxEvents, (UINT32)mLanEvents, GsiR (GSI_CTRL_BASE + GSI_ERROR_LOG), IpaR (IPA_IRQ_STTS_EE0));
 }
