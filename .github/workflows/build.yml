@@ -76,6 +76,15 @@ jobs:
           cl /nologo /O2 /W3 /EHsc tools\audio\kstest.cpp /Fe:out\taudio\kstest.exe ksuser.lib
           if ($LASTEXITCODE) { throw "kstest build failed" }
 
+      - name: Build tvenus and SpesVenusMft (Venus decoder CLI + Media Foundation MFT)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out\tvenus | Out-Null
+          cl /nologo /O2 /W3 tools\venus\tvenus.c /Fe:out\tvenus\tvenus.exe
+          if ($LASTEXITCODE) { throw "tvenus build failed" }
+          cl /nologo /O2 /W3 /EHsc /LD tools\venus\SpesVenusMft.cpp /Fe:out\tvenus\SpesVenusMft.dll /link /DEF:tools\venus\SpesVenusMft.def mfplat.lib mfuuid.lib ole32.lib advapi32.lib
+          if ($LASTEXITCODE) { throw "SpesVenusMft build failed" }
+
       - name: Package, catalog and test-sign
         shell: pwsh
         run: |
@@ -196,4 +205,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: SpesVenus-arm64
-          path: out/SpesVenus
+          path: |
+            out/SpesVenus
+            out/tvenus

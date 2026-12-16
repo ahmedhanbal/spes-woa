@@ -6,13 +6,9 @@
  * venus_ns SIDs 0x860 & 0x880, TrustZone PAS 9 firmware load (venus.mdt/b* -> 0x51400000),
  * SCM_MP_VIDEO_VAR + SET_REMOTE_STATE, AR50_LITE HFI queue init, SYS_INIT + IMAGE_VERSION + PING.
  */
-#include <ntddk.h>
-#include <ntstrsafe.h>
-#include <wdf.h>
-#include "../spes_cfg.h"
+#include "venus.h"
 
-#define SPES_VENUS_VERSION      "v0.3"
-#define SPES_VENUS_TAG          'nVpS'
+#define SPES_VENUS_VERSION      "v0.4"
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
 /* Hardware bases from spes.dts */
@@ -29,9 +25,7 @@
 #define VENUS_SID_0             0x860u
 #define VENUS_SID_1             0x880u
 
-/* Non-secure DMA pool window from spes.dts (keep safely below 0xDDC00000 / 0xE0000000) */
-#define VENUS_DMA_LO            0x70800000ULL
-#define VENUS_DMA_HI            0xD7FFFFFFULL
+/* Non-secure DMA pool window defined in venus.h */
 
 /* GCC registers from gcc-khaje.c */
 #define GCC_GPLL11_OFF          0x0B000u
@@ -87,28 +81,11 @@
 
 /* HFI queue layout */
 #define IFACEQ_NUM              3u
-#define IFACEQ_CMD_IDX          0u
-#define IFACEQ_MSG_IDX          1u
-#define IFACEQ_DBG_IDX          2u
 #define IFACEQ_DFLT_QHDR        0x01010000u
 #define IFACEQ_QUEUE_SIZE       (1024u * 50u * 16u)     /* 819200 B = 0xC8000 per queue */
 #define HFI_SHARED_MEM_SIZE     0x300000u               /* 3 MiB contiguous block */
 #define HFI_SFR_OFFSET          0x260000u
 #define HFI_SFR_SIZE            0x1000u
-
-#define HFI_CMD_SYS_INIT            0x10001u
-#define HFI_CMD_SYS_SET_PROPERTY    0x10005u
-#define HFI_CMD_SYS_GET_PROPERTY    0x10006u
-#define HFI_CMD_SYS_PING            0x210002u
-
-#define HFI_MSG_SYS_INIT            0x20001u
-#define HFI_MSG_SYS_DEBUG           0x20004u
-#define HFI_MSG_SYS_PROPERTY_INFO   0x2000Au
-#define HFI_MSG_SYS_PING_ACK        0x220002u
-
-#define HFI_PROPERTY_SYS_DEBUG_CONFIG           0x1u
-#define HFI_PROPERTY_SYS_CODEC_POWER_PLANE_CTRL 0x5u
-#define HFI_PROPERTY_SYS_IMAGE_VERSION          0x6u
 
 typedef struct _ARM_SMC_ARGS {
     ULONG_PTR Arg0, Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7;
@@ -151,7 +128,11 @@ static volatile UCHAR *g_Gcc;
 static volatile UCHAR *g_Venus;
 static PUCHAR          g_HfiMem;
 static ULONGLONG       g_HfiPa;
-static BOOLEAN         g_Ready;
+BOOLEAN                g_Ready;
+ULONG                  g_HwVersion;
+ULONG                  g_DecCodecs;
+ULONG                  g_EncCodecs;
+CHAR                   g_FwVersion[128];
 static PKTHREAD        g_InitThread;
 
 /* ---------------- Logging ---------------- */
@@ -177,7 +158,7 @@ static VOID LogClose(VOID)
     }
 }
 
-static VOID VLog(PCSTR Fmt, ...)
+VOID VLog(PCSTR Fmt, ...)
 {
     CHAR buf[384];
     va_list ap;
@@ -207,7 +188,7 @@ static __inline VOID Wr(volatile UCHAR *Base, ULONG Off, ULONG Val)
     WRITE_REGISTER_ULONG((volatile ULONG *)(Base + Off), Val);
 }
 
-static VOID DelayMs(ULONG Ms)
+VOID DelayMs(ULONG Ms)
 {
     LARGE_INTEGER dt;
     dt.QuadPart = -(LONGLONG)Ms * 10000LL;
@@ -706,7 +687,14 @@ static VOID HfiSoftInt(VOID)
     Wr(g_Venus, CPU_IC_SOFTINT, 1u);
 }
 
-static BOOLEAN HfiWriteCmd(const VOID *Pkt)
+VOID HfiAckIntr(VOID)
+{
+    if (g_Venus != NULL && Rd(g_Venus, WRAPPER_INTR_STATUS) != 0) {
+        Wr(g_Venus, CPU_CS_A2HSOFTINTCLR, 1u);
+    }
+}
+
+BOOLEAN HfiWriteCmd(const VOID *Pkt)
 {
     HFI_QHDR *q = GetQhdr(IFACEQ_CMD_IDX);
     PUCHAR base = GetQBuf(IFACEQ_CMD_IDX);
@@ -735,7 +723,7 @@ static BOOLEAN HfiWriteCmd(const VOID *Pkt)
     return TRUE;
 }
 
-static BOOLEAN HfiReadQueue(ULONG Idx, UCHAR *OutBuf, ULONG OutCap, PULONG OutBytes)
+BOOLEAN HfiReadQueue(ULONG Idx, UCHAR *OutBuf, ULONG OutCap, PULONG OutBytes)
 {
     HFI_QHDR *q = GetQhdr(Idx);
     PUCHAR base = GetQBuf(Idx);
@@ -835,6 +823,7 @@ static BOOLEAN InitVenusHfi(VOID)
         DelayMs(2);
     }
     ver = Rd(g_Venus, WRAPPER_HW_VERSION);
+    g_HwVersion = ver;
     VLog("  VENUS BOOT: SCIACMDARG0=%08x (iter %u) HW_VERSION=%08x (%u.%u.%u)\r\n",
          status, i, ver, (ver >> 28) & 0xFu, (ver >> 16) & 0xFFFu, ver & 0xFFFFu);
     if ((status & 1u) == 0 || (status & 0xFEu) != 0) {
@@ -845,14 +834,12 @@ static BOOLEAN InitVenusHfi(VOID)
     Wr(g_Venus, CPU_CS_H2XSOFTINTEN, 1u);
     KeMemoryBarrier();
 
-    /* Send HFI_CMD_SYS_INIT, HFI_CMD_SYS_GET_PROPERTY(IMAGE_VERSION), HFI_CMD_SYS_PING */
+    /* Send HFI_CMD_SYS_INIT and HFI_CMD_SYS_GET_PROPERTY(IMAGE_VERSION) */
     {
         ULONG cmdInit[3] = { 12u, HFI_CMD_SYS_INIT, 1u };
         ULONG cmdVer[4]  = { 16u, HFI_CMD_SYS_GET_PROPERTY, 1u, HFI_PROPERTY_SYS_IMAGE_VERSION };
-        ULONG cmdPing[3] = { 12u, HFI_CMD_SYS_PING, 0x53504553u };
         HfiWriteCmd(cmdInit);
         HfiWriteCmd(cmdVer);
-        HfiWriteCmd(cmdPing);
     }
 
     /* Poll MSGQ and DBGQ for up to 2 seconds */
@@ -872,15 +859,18 @@ static BOOLEAN InitVenusHfi(VOID)
                     VLog(" %08x", dw[4 + k]);
                 }
                 VLog("\r\n");
+                if (n >= 3 && dw[4] == 0x1009u) {
+                    g_DecCodecs = dw[5];
+                    g_EncCodecs = dw[6];
+                }
                 g_Ready = (dw[2] == 0);
             } else if (type == HFI_MSG_SYS_PROPERTY_INFO && sz >= 16) {
                 ULONG prop = dw[3];
                 if (prop == HFI_PROPERTY_SYS_IMAGE_VERSION && sz > 16) {
-                    CHAR s[128];
-                    ULONG slen = min(sz - 16u, (ULONG)(sizeof(s) - 1));
-                    RtlCopyMemory(s, pkt + 16, slen);
-                    s[slen] = '\0';
-                    VLog(" prop=IMAGE_VERSION -> \"%s\"\r\n", s);
+                    ULONG slen = min(sz - 16u, (ULONG)(sizeof(g_FwVersion) - 1));
+                    RtlCopyMemory(g_FwVersion, pkt + 16, slen);
+                    g_FwVersion[slen] = '\0';
+                    VLog(" prop=IMAGE_VERSION -> \"%s\"\r\n", g_FwVersion);
                 } else {
                     VLog(" prop=0x%x\r\n", prop);
                 }
@@ -954,11 +944,36 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESL
     return STATUS_SUCCESS;
 }
 
+static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
+                               SIZE_T OutLen, SIZE_T InLen, ULONG Code)
+{
+    PVOID inBuf = NULL, outBuf = NULL;
+    SIZE_T bytesOut = 0;
+    NTSTATUS st;
+
+    UNREFERENCED_PARAMETER(Queue);
+    if (InLen > 0) {
+        WdfRequestRetrieveInputBuffer(Request, InLen, &inBuf, NULL);
+    }
+    if (OutLen > 0) {
+        WdfRequestRetrieveOutputBuffer(Request, OutLen, &outBuf, NULL);
+    }
+    st = VenusHandleIoctl(Code, inBuf, InLen, outBuf, OutLen, &bytesOut);
+    WdfRequestCompleteWithInformation(Request, st, bytesOut);
+}
+
+static VOID EvtFileClose(WDFFILEOBJECT FileObj)
+{
+    UNREFERENCED_PARAMETER(FileObj);
+    VenusDecodeCleanup();
+}
+
 static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 {
     UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(Translated);
 
+    VenusDecodeCleanup();
     if (g_InitThread != NULL) {
         KeWaitForSingleObject(g_InitThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(g_InitThread);
@@ -983,7 +998,9 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
-    UNICODE_STRING devName, symLink;
+    WDF_FILEOBJECT_CONFIG fileCfg;
+    WDF_IO_QUEUE_CONFIG qCfg;
+    UNICODE_STRING devName, symLink, sddl;
     WDFDEVICE device;
     NTSTATUS st;
 
@@ -994,14 +1011,27 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
         VLog("WdfDeviceInitAssignName: %08x\r\n", st);
         return st;
     }
+    /* Allow SYSTEM, Admins, Users, and AppContainer (Edge / UWP Media Player) to open \\.\SpesVenus */
+    RtlInitUnicodeString(&sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)(A;;GA;;;AC)");
+    WdfDeviceInitAssignSDDLString(DeviceInit, &sddl);
 
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
     pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
 
+    WDF_FILEOBJECT_CONFIG_INIT(&fileCfg, NULL, EvtFileClose, NULL);
+    WdfDeviceInitSetFileObjectConfig(DeviceInit, &fileCfg, WDF_NO_OBJECT_ATTRIBUTES);
+
     st = WdfDeviceCreate(&DeviceInit, WDF_NO_OBJECT_ATTRIBUTES, &device);
     VLog("WdfDeviceCreate: %08x\r\n", st);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qCfg, WdfIoQueueDispatchSequential);
+    qCfg.EvtIoDeviceControl = EvtIoDeviceControl;
+    st = WdfIoQueueCreate(device, &qCfg, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+    VLog("WdfIoQueueCreate: %08x\r\n", st);
     if (!NT_SUCCESS(st)) {
         return st;
     }
