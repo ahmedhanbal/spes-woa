@@ -14,7 +14,7 @@
 #include "../spes_cfg.h"
 #include "../spes_wwan_if.h"
 
-#define SPES_WWAN_VERSION  "v0.3"
+#define SPES_WWAN_VERSION  "v0.4"
 #define SPES_WWAN_TAG      'wWpS'
 #define WWAN_LOG_PATH      SPES_LOG_PATH(L"SpesWwan.log")
 
@@ -383,10 +383,6 @@ static void EvtRxAdvance(NETPACKETQUEUE Queue)
         RtlZeroMemory(&pk->Layout, sizeof(pk->Layout));
         pk->Layout.Layer2Type = NetPacketLayer2TypeEthernet;
         pk->Layout.Layer2HeaderLength = 14;
-        if (len >= 34 && e->Data[12] == 0x08 && e->Data[13] == 0x00) {
-            pk->Layout.Layer3Type = NetPacketLayer3TypeIPv4UnspecifiedOptions;
-            pk->Layout.Layer3HeaderLength = (UINT8)((e->Data[14] & 0x0Fu) * 4u);
-        }
         pk->FragmentIndex = fi;
         pk->FragmentCount = 1;
         pk->Ignore = 0;
