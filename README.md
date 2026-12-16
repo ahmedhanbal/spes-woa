@@ -3,9 +3,10 @@
 Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
 <p align="center">
-  <img src="docs/spes/screenshots/desktop.jpg" width="30%" alt="Windows 11 desktop on the Redmi Note 11">
-  <img src="docs/spes/screenshots/start-menu.jpg" width="30%" alt="Start menu, drawn by the Adreno 610">
-  <img src="docs/spes/screenshots/about.jpg" width="30%" alt="Settings, About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
+  <img src="docs/spes/screenshots/desktop.jpg" width="23%" alt="Windows 11 desktop on the Redmi Note 11">
+  <img src="docs/spes/screenshots/start-menu.jpg" width="23%" alt="Start menu, drawn by the Adreno 610">
+  <img src="docs/spes/screenshots/about.jpg" width="23%" alt="Settings, About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
+  <img src="docs/spes/screenshots/mobile-data.jpg" width="23%" alt="Mobile Data, SIM1 4G LTE">
 </p>
 <p align="center">
   <img src="docs/spes/screenshots/device-manager.jpg" width="23%" alt="Device Manager with audio, battery, Bluetooth, Adreno 610 GPU, WCN3950 Wi-Fi, UFS and Snapdragon 680">
@@ -13,7 +14,7 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
   <img src="docs/spes/screenshots/wifi.jpg" width="23%" alt="Task Manager: Qualcomm WCN3950 Wi-Fi connected with 802.11n">
   <img src="docs/spes/screenshots/task-manager.jpg" width="23%" alt="Task Manager: Snapdragon 680 with 8 cores and Wi-Fi traffic">
 </p>
-<p align="center"><i>Windows 11 Pro ARM64 running from the phone's own storage, started without a PC (2026-12-14)</i></p>
+<p align="center"><i>Windows 11 Pro 22H2 ARM64 on Redmi Note 11 </i></p>
 
 ## Status
 
