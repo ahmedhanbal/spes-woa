@@ -642,7 +642,7 @@ static VOID UpdateLinkState(const SPES_WWAN_CONFIG *Raw)
     }
     if (c.Up) {
         NET_ADAPTER_LINK_STATE_INIT(&st, WWAN_LINK_SPEED, MediaConnectStateConnected,
-                                    MediaDuplexStateFull, NetAdapterPauseFunctionTypeNone,
+                                    MediaDuplexStateFull, NetAdapterPauseFunctionTypeUnsupported,
                                     NetAdapterAutoNegotiationFlagNone);
         NetAdapterSetLinkState(g_Adapter, &st);
         WLog("Link UP: IP %u.%u.%u.%u mask %u.%u.%u.%u gw %u.%u.%u.%u dns %u.%u.%u.%u mtu %u\r\n",
