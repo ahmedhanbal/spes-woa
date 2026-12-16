@@ -164,6 +164,7 @@ STATIC VOID Str(CONST UINT8 *V, UINT16 L, CHAR8 *Out, UINTN Max)
 #define EP_IFACE               1
 #define QMAP_MUX_ID            1
 #define WDS_START_NETWORK      0x0020
+#define WDS_GET_PKT_STATS      0x0024
 #define WDS_GET_CURRENT_SET    0x002D
 #define DEFAULT_APN            "ufone.pinternet"
 
@@ -238,7 +239,8 @@ STATIC VOID SetDataFormat(VOID)
 }
 
 #define DPM_OPEN_PORT          0x0020
-STATIC CONST UINT32 mDpmPipes[][2] = { { 9, 1 }, { 1, 9 } };
+/* IPA consumer (AP->IPA = ep 1 AP_MODEM_TX) = modem rx_endpoint; producer (IPA->AP = ep 9 AP_MODEM_RX) = modem tx_endpoint. */
+STATIC CONST UINT32 mDpmPipes[][2] = { { 1, 9 }, { 9, 1 } };
 STATIC UINTN mDpmTry;
 STATIC BOOLEAN mDpmDone;
 
@@ -246,14 +248,15 @@ STATIC VOID DpmOpenPort(VOID)
 {
   UINT8 t[24];
   UINT16 n = 0;
+  UINTN idx = (mDpmTry == 0 && SpesRegGetDword (MODEM_PARAMS, L"DpmSwap", 0) != 0) ? 1 : mDpmTry;
 
   t[n++] = 0x11; *(UINT16 *)(t + n) = 17; n += 2; t[n++] = 1;
-  *(UINT32 *)(t + n) = EP_TYPE_EMBEDDED;     n += 4;
-  *(UINT32 *)(t + n) = EP_IFACE;             n += 4;
-  *(UINT32 *)(t + n) = mDpmPipes[mDpmTry][0]; n += 4;
-  *(UINT32 *)(t + n) = mDpmPipes[mDpmTry][1]; n += 4;
+  *(UINT32 *)(t + n) = EP_TYPE_EMBEDDED;   n += 4;
+  *(UINT32 *)(t + n) = EP_IFACE;           n += 4;
+  *(UINT32 *)(t + n) = mDpmPipes[idx][0];  n += 4;
+  *(UINT32 *)(t + n) = mDpmPipes[idx][1];  n += 4;
   Out ("  wwan: DPM OPEN_PORT try %u: hw data port embedded/%u rx %u tx %u\r\n", (UINT32)mDpmTry, EP_IFACE,
-       mDpmPipes[mDpmTry][0], mDpmPipes[mDpmTry][1]);
+       mDpmPipes[idx][0], mDpmPipes[idx][1]);
   Send (CL_DPM, DPM_OPEN_PORT, t, n);
 }
 
@@ -487,6 +490,19 @@ STATIC VOID WdsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
       mPingSent = 1;
       SendIcmpPing (0x08080808u, mPingSent);       /* ping 8.8.8.8 */
     }
+  } else if (Msg == WDS_GET_PKT_STATS) {
+    UINT32 txOk = 0, rxOk = 0, txErr = 0, rxErr = 0, txOvf = 0, rxOvf = 0;
+    UINT64 txB = 0, rxB = 0;
+    if ((v = Tlv (D, Len, 0x10, &l)) != NULL && l >= 4) txOk  = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x11, &l)) != NULL && l >= 4) rxOk  = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x12, &l)) != NULL && l >= 4) txErr = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x13, &l)) != NULL && l >= 4) rxErr = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x14, &l)) != NULL && l >= 4) txOvf = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x15, &l)) != NULL && l >= 4) rxOvf = *(CONST UINT32 *)v;
+    if ((v = Tlv (D, Len, 0x19, &l)) != NULL && l >= 8) txB   = *(CONST UINT64 *)v;
+    if ((v = Tlv (D, Len, 0x1A, &l)) != NULL && l >= 8) rxB   = *(CONST UINT64 *)v;
+    Out ("  wwan: WDS pkt stats (err %u): tx_ok=%u (%lu B) rx_ok=%u (%lu B) err=%u/%u ovf=%u/%u\r\n",
+         err, txOk, txB, rxOk, rxB, txErr, rxErr, txOvf, rxOvf);
   }
 }
 
@@ -541,8 +557,10 @@ VOID WwanPoll(VOID)
     SendIcmpPing ((mPingSent == 4 && mDns1Ip4 != 0) ? mDns1Ip4 : 0x08080808u, mPingSent);
   }
   if (mLocalIp4 != 0 && mPingSent >= 5 && !mDiagDumped && now - mLastPingMs >= 3000) {
+    UINT8 t[7] = { 0x01, 4, 0, 0xFF, 0, 0, 0 };    /* TX/RX ok, err, ovf, bytes */
     mDiagDumped = TRUE;
     IpaDebugDump ("after_pings");
+    Send (CL_WDS, WDS_GET_PKT_STATS, t, sizeof (t));
   }
   if (now - mLastPoll >= POLL_MS) {
     mLastPoll = now;
