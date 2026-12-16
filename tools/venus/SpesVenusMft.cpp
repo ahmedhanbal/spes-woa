@@ -1,8 +1,10 @@
 /*
  * SpesVenusMft: Windows Media Foundation Video Decoder MFT backed by Qualcomm Venus VPU
- * (\\.\SpesVenus) for Redmi Note 11 (spes, SM6225).
+ * (\\.\SpesVenus) for Redmi Note 11 (spes, SM6225 / AR50_LITE).
  *
- * Decodes H.264, HEVC, and VP9 to MFVideoFormat_NV12 using the hardware Venus VPU.
+ * Hardware-decodes H.264 (<= 1080p), HEVC, and VP9 to MFVideoFormat_NV12 via Qualcomm Venus.
+ * Automatically delegates unsupported H.264 streams (>1080p, non-NV12, or secondary concurrent
+ * sessions while Venus is busy) to Microsoft's inbox H.264 decoder (CLSID_CMSH264DecoderMFT).
  * Register with: regsvr32 /s SpesVenusMft.dll
  */
 #define WIN32_LEAN_AND_MEAN
@@ -21,6 +23,10 @@
 /* {53504553-5645-4E55-534D-465444454301} ("SPESVENUSMFTDEC1") */
 DEFINE_GUID(CLSID_SpesVenusMft,
     0x53504553, 0x5645, 0x4E55, 0x53, 0x4D, 0x46, 0x54, 0x44, 0x45, 0x43, 0x01);
+
+/* Microsoft inbox H.264 Video Decoder MFT (used only as fallback for >1080p or busy VPU) */
+DEFINE_GUID(CLSID_MsH264Fallback,
+    0x62CE7E72, 0x4C71, 0x4D20, 0xB1, 0x5D, 0x45, 0x28, 0x31, 0xA8, 0x7D, 0x9D);
 
 static const WCHAR kClsidStr[]   = L"{53504553-5645-4E55-534D-465444454301}";
 static const WCHAR kMftName[]    = L"Qualcomm Venus Hardware Video Decoder (spes-woa)";
@@ -44,6 +50,14 @@ static void MftLog(const char *Fmt, ...)
     }
 }
 
+static ULONG SubtypeToVenusCodec(const GUID &Sub)
+{
+    if (IsEqualGUID(Sub, MFVideoFormat_H264) || IsEqualGUID(Sub, MFVideoFormat_H264_ES)) return VENUS_CODEC_H264;
+    if (IsEqualGUID(Sub, MFVideoFormat_HEVC)) return VENUS_CODEC_HEVC;
+    if (IsEqualGUID(Sub, MFVideoFormat_VP90)) return VENUS_CODEC_VP9;
+    return 0;
+}
+
 static bool IsSupportedFrameSize(UINT32 W, UINT32 H)
 {
     if (W == 0 && H == 0) return true; /* unspecified until SPS */
@@ -52,36 +66,30 @@ static bool IsSupportedFrameSize(UINT32 W, UINT32 H)
     return mbs <= 8160u; /* AR50_LITE max = 1920x1088 (8160 MBs) */
 }
 
-static ULONG SubtypeToVenusCodec(const GUID &Sub)
-{
-    if (IsEqualGUID(Sub, MFVideoFormat_H264)) return VENUS_CODEC_H264;
-    if (IsEqualGUID(Sub, MFVideoFormat_HEVC)) return VENUS_CODEC_HEVC;
-    if (IsEqualGUID(Sub, MFVideoFormat_VP90)) return VENUS_CODEC_VP9;
-    return 0;
-}
-
-static bool IsSupportedInputSubtype(const GUID &Sub)
-{
-    return SubtypeToVenusCodec(Sub) != 0;
-}
-
 class SpesVenusMft final : public IMFTransform {
 public:
     SpesVenusMft() : m_Ref(1), m_Dev(INVALID_HANDLE_VALUE), m_Codec(0),
                      m_Width(0), m_Height(0), m_OutWidth(0), m_OutHeight(0),
                      m_FpsNum(30), m_FpsDen(1), m_SessionOpen(false), m_Draining(false),
-                     m_SentSeqHdr(false), m_HasPendingFrame(false), m_InType(nullptr), m_OutType(nullptr),
+                     m_SentSeqHdr(false), m_HasPendingFrame(false),
+                     m_InType(nullptr), m_OutType(nullptr), m_Attrs(nullptr), m_Fallback(nullptr),
                      m_FramesOut(0)
     {
         InitializeCriticalSection(&m_Cs);
         InterlockedIncrement(&g_DllRefCount);
+        if (SUCCEEDED(MFCreateAttributes(&m_Attrs, 2))) {
+            m_Attrs->SetUINT32(MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE, TRUE);
+            m_Attrs->SetUINT32(MF_SA_D3D_AWARE, FALSE);
+        }
     }
 
     ~SpesVenusMft()
     {
         CloseSession();
+        ReleaseFallback();
         if (m_InType)  m_InType->Release();
         if (m_OutType) m_OutType->Release();
+        if (m_Attrs)   m_Attrs->Release();
         DeleteCriticalSection(&m_Cs);
         InterlockedDecrement(&g_DllRefCount);
     }
@@ -110,6 +118,7 @@ public:
     /* IMFTransform */
     STDMETHODIMP GetStreamLimits(DWORD *InMin, DWORD *InMax, DWORD *OutMin, DWORD *OutMax) override
     {
+        if (m_Fallback) return m_Fallback->GetStreamLimits(InMin, InMax, OutMin, OutMax);
         if (!InMin || !InMax || !OutMin || !OutMax) return E_POINTER;
         *InMin = *InMax = *OutMin = *OutMax = 1;
         return S_OK;
@@ -117,15 +126,21 @@ public:
 
     STDMETHODIMP GetStreamCount(DWORD *InCnt, DWORD *OutCnt) override
     {
+        if (m_Fallback) return m_Fallback->GetStreamCount(InCnt, OutCnt);
         if (!InCnt || !OutCnt) return E_POINTER;
         *InCnt = *OutCnt = 1;
         return S_OK;
     }
 
-    STDMETHODIMP GetStreamIDs(DWORD, DWORD *, DWORD, DWORD *) override { return E_NOTIMPL; }
+    STDMETHODIMP GetStreamIDs(DWORD InSz, DWORD *InIds, DWORD OutSz, DWORD *OutIds) override
+    {
+        if (m_Fallback) return m_Fallback->GetStreamIDs(InSz, InIds, OutSz, OutIds);
+        return E_NOTIMPL;
+    }
 
     STDMETHODIMP GetInputStreamInfo(DWORD Id, MFT_INPUT_STREAM_INFO *Info) override
     {
+        if (m_Fallback) return m_Fallback->GetInputStreamInfo(Id, Info);
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         if (!Info) return E_POINTER;
         ZeroMemory(Info, sizeof(*Info));
@@ -135,6 +150,7 @@ public:
 
     STDMETHODIMP GetOutputStreamInfo(DWORD Id, MFT_OUTPUT_STREAM_INFO *Info) override
     {
+        if (m_Fallback) return m_Fallback->GetOutputStreamInfo(Id, Info);
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         if (!Info) return E_POINTER;
         EnterCriticalSection(&m_Cs);
@@ -149,18 +165,47 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP GetAttributes(IMFAttributes **) override { return E_NOTIMPL; }
-    STDMETHODIMP GetInputStreamAttributes(DWORD, IMFAttributes **) override { return E_NOTIMPL; }
-    STDMETHODIMP GetOutputStreamAttributes(DWORD, IMFAttributes **) override { return E_NOTIMPL; }
-    STDMETHODIMP DeleteInputStream(DWORD) override { return E_NOTIMPL; }
-    STDMETHODIMP AddInputStreams(DWORD, DWORD *) override { return E_NOTIMPL; }
+    STDMETHODIMP GetAttributes(IMFAttributes **Attrs) override
+    {
+        if (m_Fallback) return m_Fallback->GetAttributes(Attrs);
+        if (!Attrs) return E_POINTER;
+        if (!m_Attrs) return E_FAIL;
+        *Attrs = m_Attrs;
+        (*Attrs)->AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP GetInputStreamAttributes(DWORD Id, IMFAttributes **Attrs) override
+    {
+        if (m_Fallback) return m_Fallback->GetInputStreamAttributes(Id, Attrs);
+        return E_NOTIMPL;
+    }
+
+    STDMETHODIMP GetOutputStreamAttributes(DWORD Id, IMFAttributes **Attrs) override
+    {
+        if (m_Fallback) return m_Fallback->GetOutputStreamAttributes(Id, Attrs);
+        return E_NOTIMPL;
+    }
+
+    STDMETHODIMP DeleteInputStream(DWORD Id) override
+    {
+        if (m_Fallback) return m_Fallback->DeleteInputStream(Id);
+        return E_NOTIMPL;
+    }
+
+    STDMETHODIMP AddInputStreams(DWORD Cnt, DWORD *Ids) override
+    {
+        if (m_Fallback) return m_Fallback->AddInputStreams(Cnt, Ids);
+        return E_NOTIMPL;
+    }
 
     STDMETHODIMP GetInputAvailableType(DWORD Id, DWORD TypeIdx, IMFMediaType **Type) override
     {
+        if (m_Fallback) return m_Fallback->GetInputAvailableType(Id, TypeIdx, Type);
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         if (!Type) return E_POINTER;
-        static const GUID subs[3] = { MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_VP90 };
-        if (TypeIdx >= 3) return MF_E_NO_MORE_TYPES;
+        static const GUID subs[4] = { MFVideoFormat_H264, MFVideoFormat_H264_ES, MFVideoFormat_HEVC, MFVideoFormat_VP90 };
+        if (TypeIdx >= 4) return MF_E_NO_MORE_TYPES;
         IMFMediaType *mt = nullptr;
         HRESULT hr = MFCreateMediaType(&mt);
         if (FAILED(hr)) return hr;
@@ -172,10 +217,18 @@ public:
 
     STDMETHODIMP GetOutputAvailableType(DWORD Id, DWORD TypeIdx, IMFMediaType **Type) override
     {
-        if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
-        if (!Type) return E_POINTER;
-        if (TypeIdx > 0) return MF_E_NO_MORE_TYPES;
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            IMFTransform *fb = m_Fallback;
+            fb->AddRef();
+            LeaveCriticalSection(&m_Cs);
+            HRESULT hr = fb->GetOutputAvailableType(Id, TypeIdx, Type);
+            fb->Release();
+            return hr;
+        }
+        if (Id != 0) { LeaveCriticalSection(&m_Cs); return MF_E_INVALIDSTREAMNUMBER; }
+        if (!Type)   { LeaveCriticalSection(&m_Cs); return E_POINTER; }
+        if (TypeIdx > 0) { LeaveCriticalSection(&m_Cs); return MF_E_NO_MORE_TYPES; }
         if (!m_InType) {
             LeaveCriticalSection(&m_Cs);
             return MF_E_TRANSFORM_TYPE_NOT_SET;
@@ -208,6 +261,7 @@ public:
         if (!Type) {
             if (!(Flags & MFT_SET_TYPE_TEST_ONLY)) {
                 CloseSession();
+                ReleaseFallback();
                 if (m_InType) { m_InType->Release(); m_InType = nullptr; }
                 m_SeqHdr.clear();
             }
@@ -215,14 +269,16 @@ public:
             return S_OK;
         }
         GUID maj = {}, sub = {};
+        ULONG codec = 0;
         if (FAILED(Type->GetGUID(MF_MT_MAJOR_TYPE, &maj)) || !IsEqualGUID(maj, MFMediaType_Video) ||
-            FAILED(Type->GetGUID(MF_MT_SUBTYPE, &sub)) || !IsSupportedInputSubtype(sub)) {
+            FAILED(Type->GetGUID(MF_MT_SUBTYPE, &sub)) || (codec = SubtypeToVenusCodec(sub)) == 0) {
             LeaveCriticalSection(&m_Cs);
             return MF_E_INVALIDMEDIATYPE;
         }
         UINT32 chkW = 0, chkH = 0;
         MFGetAttributeSize(Type, MF_MT_FRAME_SIZE, &chkW, &chkH);
-        if (!IsSupportedFrameSize(chkW, chkH)) {
+        bool hwOk = IsSupportedFrameSize(chkW, chkH);
+        if (!hwOk && codec != VENUS_CODEC_H264) {
             LeaveCriticalSection(&m_Cs);
             return MF_E_INVALIDMEDIATYPE;
         }
@@ -230,16 +286,24 @@ public:
             LeaveCriticalSection(&m_Cs);
             return S_OK;
         }
+
         CloseSession();
+        ReleaseFallback();
         if (m_InType) m_InType->Release();
         m_InType = Type;
         m_InType->AddRef();
-        m_Codec = SubtypeToVenusCodec(sub);
-        UINT32 w = 0, h = 0, fn = 30, fd = 1;
-        MFGetAttributeSize(Type, MF_MT_FRAME_SIZE, &w, &h);
+        m_Codec = codec;
+
+        if (!hwOk && codec == VENUS_CODEC_H264) {
+            HRESULT hr = ActivateH264Fallback(Type, nullptr);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
+
+        UINT32 fn = 30, fd = 1;
         if (FAILED(MFGetAttributeRatio(Type, MF_MT_FRAME_RATE, &fn, &fd)) || fd == 0) { fn = 30; fd = 1; }
-        m_Width = w ? w : 1280;
-        m_Height = h ? h : 720;
+        m_Width = chkW ? chkW : 1280;
+        m_Height = chkH ? chkH : 720;
         m_OutWidth = m_Width;
         m_OutHeight = m_Height;
         m_FpsNum = fn;
@@ -259,6 +323,11 @@ public:
     {
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->SetOutputType(Id, Type, Flags);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
         if (!Type) {
             if (!(Flags & MFT_SET_TYPE_TEST_ONLY) && m_OutType) {
                 m_OutType->Release();
@@ -269,7 +338,27 @@ public:
         }
         GUID maj = {}, sub = {};
         if (FAILED(Type->GetGUID(MF_MT_MAJOR_TYPE, &maj)) || !IsEqualGUID(maj, MFMediaType_Video) ||
-            FAILED(Type->GetGUID(MF_MT_SUBTYPE, &sub)) || !IsEqualGUID(sub, MFVideoFormat_NV12)) {
+            FAILED(Type->GetGUID(MF_MT_SUBTYPE, &sub))) {
+            LeaveCriticalSection(&m_Cs);
+            return MF_E_INVALIDMEDIATYPE;
+        }
+        if (!IsEqualGUID(sub, MFVideoFormat_NV12)) {
+            if (m_Codec == VENUS_CODEC_H264 && m_InType) {
+                if (Flags & MFT_SET_TYPE_TEST_ONLY) {
+                    IMFTransform *probe = nullptr;
+                    HRESULT hr = CoCreateInstance(CLSID_MsH264Fallback, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&probe));
+                    if (SUCCEEDED(hr)) {
+                        hr = probe->SetInputType(0, m_InType, 0);
+                        if (SUCCEEDED(hr)) hr = probe->SetOutputType(0, Type, Flags);
+                        probe->Release();
+                    }
+                    LeaveCriticalSection(&m_Cs);
+                    return hr;
+                }
+                HRESULT hr = ActivateH264Fallback(m_InType, Type);
+                LeaveCriticalSection(&m_Cs);
+                return hr;
+            }
             LeaveCriticalSection(&m_Cs);
             return MF_E_INVALIDMEDIATYPE;
         }
@@ -284,9 +373,14 @@ public:
 
     STDMETHODIMP GetInputCurrentType(DWORD Id, IMFMediaType **Type) override
     {
-        if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
-        if (!Type) return E_POINTER;
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->GetInputCurrentType(Id, Type);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
+        if (Id != 0) { LeaveCriticalSection(&m_Cs); return MF_E_INVALIDSTREAMNUMBER; }
+        if (!Type)   { LeaveCriticalSection(&m_Cs); return E_POINTER; }
         if (!m_InType) { LeaveCriticalSection(&m_Cs); return MF_E_TRANSFORM_TYPE_NOT_SET; }
         *Type = m_InType;
         (*Type)->AddRef();
@@ -296,9 +390,14 @@ public:
 
     STDMETHODIMP GetOutputCurrentType(DWORD Id, IMFMediaType **Type) override
     {
-        if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
-        if (!Type) return E_POINTER;
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->GetOutputCurrentType(Id, Type);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
+        if (Id != 0) { LeaveCriticalSection(&m_Cs); return MF_E_INVALIDSTREAMNUMBER; }
+        if (!Type)   { LeaveCriticalSection(&m_Cs); return E_POINTER; }
         if (!m_OutType) { LeaveCriticalSection(&m_Cs); return MF_E_TRANSFORM_TYPE_NOT_SET; }
         *Type = m_OutType;
         (*Type)->AddRef();
@@ -308,6 +407,7 @@ public:
 
     STDMETHODIMP GetInputStatus(DWORD Id, DWORD *Flags) override
     {
+        if (m_Fallback) return m_Fallback->GetInputStatus(Id, Flags);
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         if (!Flags) return E_POINTER;
         *Flags = MFT_INPUT_STATUS_ACCEPT_DATA;
@@ -316,17 +416,32 @@ public:
 
     STDMETHODIMP GetOutputStatus(DWORD *Flags) override
     {
+        if (m_Fallback) return m_Fallback->GetOutputStatus(Flags);
         if (!Flags) return E_POINTER;
         *Flags = 0;
         return S_OK;
     }
 
-    STDMETHODIMP SetOutputBounds(LONGLONG, LONGLONG) override { return E_NOTIMPL; }
-    STDMETHODIMP ProcessEvent(DWORD, IMFMediaEvent *) override { return E_NOTIMPL; }
+    STDMETHODIMP SetOutputBounds(LONGLONG Lo, LONGLONG Hi) override
+    {
+        if (m_Fallback) return m_Fallback->SetOutputBounds(Lo, Hi);
+        return E_NOTIMPL;
+    }
 
-    STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE Msg, ULONG_PTR) override
+    STDMETHODIMP ProcessEvent(DWORD Id, IMFMediaEvent *Ev) override
+    {
+        if (m_Fallback) return m_Fallback->ProcessEvent(Id, Ev);
+        return E_NOTIMPL;
+    }
+
+    STDMETHODIMP ProcessMessage(MFT_MESSAGE_TYPE Msg, ULONG_PTR Param) override
     {
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->ProcessMessage(Msg, Param);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
         switch (Msg) {
         case MFT_MESSAGE_COMMAND_FLUSH:
             if (m_SessionOpen && m_Dev != INVALID_HANDLE_VALUE) {
@@ -347,7 +462,11 @@ public:
             }
             break;
         case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
-            EnsureSessionOpen();
+            if (!EnsureSessionOpen() && m_Codec == VENUS_CODEC_H264 && m_InType) {
+                if (SUCCEEDED(ActivateH264Fallback(m_InType, m_OutType))) {
+                    m_Fallback->ProcessMessage(Msg, Param);
+                }
+            }
             break;
         case MFT_MESSAGE_NOTIFY_END_STREAMING:
             CloseSession();
@@ -359,17 +478,28 @@ public:
         return S_OK;
     }
 
-    STDMETHODIMP ProcessInput(DWORD Id, IMFSample *Sample, DWORD) override
+    STDMETHODIMP ProcessInput(DWORD Id, IMFSample *Sample, DWORD Flags) override
     {
         if (Id != 0) return MF_E_INVALIDSTREAMNUMBER;
         if (!Sample) return E_POINTER;
 
         EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->ProcessInput(Id, Sample, Flags);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
         if (!m_InType || !m_OutType) {
             LeaveCriticalSection(&m_Cs);
             return MF_E_TRANSFORM_TYPE_NOT_SET;
         }
         if (!EnsureSessionOpen()) {
+            if (m_Codec == VENUS_CODEC_H264 && SUCCEEDED(ActivateH264Fallback(m_InType, m_OutType))) {
+                m_Fallback->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+                HRESULT hr = m_Fallback->ProcessInput(Id, Sample, Flags);
+                LeaveCriticalSection(&m_Cs);
+                return hr;
+            }
             LeaveCriticalSection(&m_Cs);
             return E_FAIL;
         }
@@ -409,14 +539,19 @@ public:
         return hr;
     }
 
-    STDMETHODIMP ProcessOutput(DWORD, DWORD OutCnt, MFT_OUTPUT_DATA_BUFFER *OutBufs, DWORD *Status) override
+    STDMETHODIMP ProcessOutput(DWORD Flags, DWORD OutCnt, MFT_OUTPUT_DATA_BUFFER *OutBufs, DWORD *Status) override
     {
         if (OutCnt != 1 || !OutBufs || !Status) return E_INVALIDARG;
+        EnterCriticalSection(&m_Cs);
+        if (m_Fallback) {
+            HRESULT hr = m_Fallback->ProcessOutput(Flags, OutCnt, OutBufs, Status);
+            LeaveCriticalSection(&m_Cs);
+            return hr;
+        }
         *Status = 0;
         OutBufs[0].dwStatus = 0;
         OutBufs[0].pEvents = nullptr;
 
-        EnterCriticalSection(&m_Cs);
         if (!m_SessionOpen || m_Dev == INVALID_HANDLE_VALUE) {
             LeaveCriticalSection(&m_Cs);
             return MF_E_TRANSFORM_NEED_MORE_INPUT;
@@ -513,6 +648,33 @@ public:
     }
 
 private:
+    HRESULT ActivateH264Fallback(IMFMediaType *InType, IMFMediaType *OutType)
+    {
+        ReleaseFallback();
+        IMFTransform *fb = nullptr;
+        HRESULT hr = CoCreateInstance(CLSID_MsH264Fallback, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fb));
+        if (FAILED(hr)) return hr;
+        hr = fb->SetInputType(0, InType, 0);
+        if (SUCCEEDED(hr) && OutType) {
+            hr = fb->SetOutputType(0, OutType, 0);
+        }
+        if (FAILED(hr)) {
+            fb->Release();
+            return hr;
+        }
+        m_Fallback = fb;
+        MftLog("SpesVenusMft: SW fallback active (pid=%lu)\r\n", GetCurrentProcessId());
+        return S_OK;
+    }
+
+    void ReleaseFallback()
+    {
+        if (m_Fallback) {
+            m_Fallback->Release();
+            m_Fallback = nullptr;
+        }
+    }
+
     bool EnsureSessionOpen()
     {
         if (m_SessionOpen) return true;
@@ -559,6 +721,8 @@ private:
     UINT32              m_FpsNum, m_FpsDen;
     bool                m_SessionOpen, m_Draining, m_SentSeqHdr, m_HasPendingFrame;
     IMFMediaType       *m_InType, *m_OutType;
+    IMFAttributes      *m_Attrs;
+    IMFTransform       *m_Fallback;
     std::vector<BYTE>   m_SeqHdr, m_InScratch, m_OutScratch;
     ULONG               m_FramesOut;
 };
@@ -646,8 +810,9 @@ STDAPI DllRegisterServer()
     }
     RegCloseKey(hk);
 
-    MFT_REGISTER_TYPE_INFO inTypes[3] = {
+    MFT_REGISTER_TYPE_INFO inTypes[4] = {
         { MFMediaType_Video, MFVideoFormat_H264 },
+        { MFMediaType_Video, MFVideoFormat_H264_ES },
         { MFMediaType_Video, MFVideoFormat_HEVC },
         { MFMediaType_Video, MFVideoFormat_VP90 }
     };
@@ -655,7 +820,7 @@ STDAPI DllRegisterServer()
         { MFMediaType_Video, MFVideoFormat_NV12 }
     };
     return MFTRegister(CLSID_SpesVenusMft, MFT_CATEGORY_VIDEO_DECODER, const_cast<LPWSTR>(kMftName),
-                       MFT_ENUM_FLAG_SYNCMFT, 3, inTypes, 1, outTypes, nullptr);
+                       MFT_ENUM_FLAG_SYNCMFT, 4, inTypes, 1, outTypes, nullptr);
 }
 
 STDAPI DllUnregisterServer()
