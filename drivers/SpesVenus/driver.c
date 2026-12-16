@@ -11,7 +11,7 @@
 #include <wdf.h>
 #include "../spes_cfg.h"
 
-#define SPES_VENUS_VERSION      "v0.2"
+#define SPES_VENUS_VERSION      "v0.3"
 #define SPES_VENUS_TAG          'nVpS'
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
@@ -29,9 +29,9 @@
 #define VENUS_SID_0             0x860u
 #define VENUS_SID_1             0x880u
 
-/* Non-secure DMA pool window from spes.dts (non_secure_cb virtual-addr-pool) */
+/* Non-secure DMA pool window from spes.dts (keep safely below 0xDDC00000 / 0xE0000000) */
 #define VENUS_DMA_LO            0x70800000ULL
-#define VENUS_DMA_HI            0xDFFFFFFFULL
+#define VENUS_DMA_HI            0xD7FFFFFFULL
 
 /* GCC registers from gcc-khaje.c */
 #define GCC_GPLL11_OFF          0x0B000u
@@ -361,6 +361,21 @@ static VOID VotedBranchOn(ULONG VoteOff, ULONG Bit, ULONG HaltOff, PCSTR Name)
     VLog("  vclk %-23s (%05x): %08x (%s)\r\n", Name, HaltOff, v, (v & 0x80000000u) ? "OFF" : "ON");
 }
 
+static VOID GdscOff(ULONG Off, PCSTR Name)
+{
+    ULONG i, v;
+    v = Rd(g_Gcc, Off);
+    Wr(g_Gcc, Off, v | 1u);         /* set SW_COLLAPSE */
+    for (i = 0; i < 1000; i++) {
+        v = Rd(g_Gcc, Off);
+        if ((v & 0x80000000u) == 0) {
+            break;
+        }
+        KeStallExecutionProcessor(20);
+    }
+    VLog("  gdsc off %-19s (%05x): %08x\r\n", Name, Off, v);
+}
+
 static VOID GdscOn(ULONG Off, PCSTR Name)
 {
     ULONG i, v;
@@ -396,7 +411,10 @@ static BOOLEAN EnableVenusClocks(VOID)
     }
     VLog("  rcg gcc_video_venus_clk_src: cmd=%08x cfg=%08x\r\n", cmd, Rd(g_Gcc, GCC_VIDEO_RCG_CFG));
 
-    /* Power domains */
+    /* Power-cycle domains so Venus starts completely cold on driver reload */
+    GdscOff(GCC_VCODEC0_GDSC, "gcc_vcodec0_gdsc");
+    GdscOff(GCC_VENUS_GDSC, "gcc_venus_gdsc");
+    DelayMs(5);
     GdscOn(GCC_VENUS_GDSC, "gcc_venus_gdsc");
     GdscOn(GCC_VCODEC0_GDSC, "gcc_vcodec0_gdsc");
 
@@ -646,6 +664,12 @@ static BOOLEAN LoadVenusFirmware(VOID)
     st = Scm4(SCM_FN(SCM_SVC_MP, SCM_MP_VIDEO_VAR), 4, 0, 0x70800000u, 0x01000000u, 0x24800000u, &res);
     VLog("  SCM mem_protect_video_var: ret=%llx res=%llx\r\n", (ULONGLONG)st, (ULONGLONG)res);
 
+    /* AR50_LITE firmware cfg (ARP_OFF) BEFORE resuming Venus core (matches core.c) */
+    Wr(g_Venus, CPU_CS_VCICMD, 1u);
+    Wr(g_Venus, CPU_CS_SCIACMDARG0, 0u);
+    Wr(g_Venus, CPU_CS_VIDC_CTRL_INIT, 0u);
+    KeMemoryBarrier();
+
     st = Scm3(SCM_FN(SCM_SVC_BOOT, SCM_BOOT_SET_REM_STATE), 2, 1, 0, 0, &res);
     VLog("  SCM set_remote_state(resume): ret=%llx res=%llx\r\n", (ULONGLONG)st, (ULONGLONG)res);
     ok = TRUE;
@@ -791,8 +815,9 @@ static BOOLEAN InitVenusHfi(VOID)
     *(ULONG *)(g_HfiMem + HFI_SFR_OFFSET) = HFI_SFR_SIZE;
     KeMemoryBarrier();
 
-    /* AR50_LITE firmware cfg + queue table setup */
-    Wr(g_Venus, CPU_CS_VCICMD, 1u);                         /* ARP_OFF */
+    /* Queue table setup & boot Venus core */
+    VLog("  pre-boot SCIACMDARG0=%08x VIDC_CTRL_INIT=%08x\r\n",
+         Rd(g_Venus, CPU_CS_SCIACMDARG0), Rd(g_Venus, CPU_CS_VIDC_CTRL_INIT));
     Wr(g_Venus, CPU_CS_UC_REGION_ADDR, (ULONG)g_HfiPa);
     Wr(g_Venus, CPU_CS_UC_REGION_SIZE, HFI_SHARED_MEM_SIZE);
     Wr(g_Venus, CPU_CS_SCIACMDARG2, (ULONG)g_HfiPa);
@@ -801,7 +826,6 @@ static BOOLEAN InitVenusHfi(VOID)
     Wr(g_Venus, WRAPPER_INTR_MASK, 0x8u);                   /* A2HVCODEC_MASK */
     KeMemoryBarrier();
 
-    /* Boot Venus core */
     Wr(g_Venus, CPU_CS_VIDC_CTRL_INIT, 1u);
     for (i = 0; i < 200; i++) {
         status = Rd(g_Venus, CPU_CS_SCIACMDARG0);
