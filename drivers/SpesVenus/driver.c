@@ -11,7 +11,7 @@
 #include <wdf.h>
 #include "../spes_cfg.h"
 
-#define SPES_VENUS_VERSION      "v0.1"
+#define SPES_VENUS_VERSION      "v0.2"
 #define SPES_VENUS_TAG          'nVpS'
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
@@ -247,30 +247,17 @@ static ULONG_PTR Scm3(ULONG Fn, ULONG_PTR ArgInfo, ULONG_PTR A, ULONG_PTR B, ULO
 
 static ULONG_PTR Scm4(ULONG Fn, ULONG_PTR ArgInfo, ULONG_PTR A, ULONG_PTR B, ULONG_PTR C, ULONG_PTR D, ULONG_PTR *Res1)
 {
-    PHYSICAL_ADDRESS lo, hi, bound, pa;
-    ULONGLONG *ext;
     ARM_SMC_ARGS args;
     ULONG n;
 
-    lo.QuadPart = 0;
-    hi.QuadPart = 0xEFFFFFFF;
-    bound.QuadPart = 0;
-    ext = (ULONGLONG *)MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bound, MmWriteCombined);
-    if (ext == NULL) {
-        return (ULONG_PTR)-1;
-    }
-    RtlZeroMemory(ext, PAGE_SIZE);
-    ext[0] = (ULONGLONG)D;
-    KeMemoryBarrier();
-    pa = MmGetPhysicalAddress(ext);
-
+    /* QCOM SMCCC has 4 register args (x2..x5 = args[0..3]); ext buffer is only for >4 args */
     RtlZeroMemory(&args, sizeof(args));
     args.Arg0 = Fn;
     args.Arg1 = ArgInfo;
     args.Arg2 = A;
     args.Arg3 = B;
     args.Arg4 = C;
-    args.Arg5 = (ULONG_PTR)pa.QuadPart;
+    args.Arg5 = D;
     SpesArmCallSmc(&args);
     for (n = 0; args.Arg0 == 1 && n < 100000; n++) {
         ULONG_PTR a6 = args.Arg6;
@@ -280,14 +267,13 @@ static ULONG_PTR Scm4(ULONG Fn, ULONG_PTR ArgInfo, ULONG_PTR A, ULONG_PTR B, ULO
         args.Arg2 = A;
         args.Arg3 = B;
         args.Arg4 = C;
-        args.Arg5 = (ULONG_PTR)pa.QuadPart;
+        args.Arg5 = D;
         args.Arg6 = a6;
         SpesArmCallSmc(&args);
     }
     if (Res1 != NULL) {
         *Res1 = args.Arg1;
     }
-    MmFreeContiguousMemorySpecifyCache(ext, PAGE_SIZE, MmWriteCombined);
     return args.Arg0;
 }
 
