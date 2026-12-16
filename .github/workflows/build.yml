@@ -30,6 +30,8 @@ jobs:
           if ($LASTEXITCODE) { throw "SpesModem build failed" }
           msbuild drivers\SpesWifi\SpesWifi.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
           if ($LASTEXITCODE) { throw "SpesWifi build failed" }
+          msbuild drivers\SpesWwan\SpesWwan.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
+          if ($LASTEXITCODE) { throw "SpesWwan build failed" }
           msbuild drivers\SpesCpu\SpesCpu.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
           if ($LASTEXITCODE) { throw "SpesCpu build failed" }
           msbuild drivers\SpesRpm\SpesRpm.vcxproj /p:Configuration=Release /p:Platform=ARM64 /p:ApiValidator_Enable=false /m /v:minimal
@@ -84,7 +86,7 @@ jobs:
           # Windows on the phone boots with its clock at 2022: keep the cert valid from 2015
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=spes-woa test signing" -CertStoreLocation Cert:\CurrentUser\My -NotBefore (Get-Date "2015-01-01") -NotAfter (Get-Date "2045-01-01")
 
-          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW", "SpesAudio", "SpesSpeaker", "SpesBt", "SpesVhf")) {
+          foreach ($name in @("SpesTouch", "SpesBattery", "SpesDisplay", "SpesButtons", "SpesModem", "SpesWifi", "SpesWwan", "SpesCpu", "SpesRpm", "SpesBacklight", "SpesGpu", "SpesGpuW", "SpesAudio", "SpesSpeaker", "SpesBt", "SpesVhf")) {
             $out = "out\$name"
             New-Item -ItemType Directory -Force $out | Out-Null
             $sys = "drivers\$name\ARM64\Release\$name.sys"
@@ -139,6 +141,11 @@ jobs:
         with:
           name: SpesWifi-arm64
           path: out/SpesWifi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesWwan-arm64
+          path: out/SpesWwan
 
       - uses: actions/upload-artifact@v4
         with:

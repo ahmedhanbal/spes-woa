@@ -6,6 +6,7 @@
  */
 #pragma once
 #include <ntddk.h>
+#include "../spes_wwan_if.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +81,12 @@ VOID LogOpen(VOID);
 VOID LogClose(VOID);
 VOID LogSetLazy(BOOLEAN Lazy);
 VOID LogPrint(PCSTR Fmt, ...);
+
+/* ---- WWAN bridge to SpesWwan NetAdapterCx driver (wwan.c) ---- */
+VOID    WwanBridgeInit(VOID);
+VOID    WwanSetClient(PFN_SPES_WWAN_RX RxFn, PVOID RxCtx);
+BOOLEAN WwanTxQueue(_In_reads_bytes_(Len) const UCHAR *Ip4Pkt, ULONG Len);
+VOID    WwanGetConfig(_Out_ SPES_WWAN_CONFIG *OutCfg);
 
 #ifdef __cplusplus
 }

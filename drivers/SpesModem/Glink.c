@@ -683,6 +683,7 @@ VOID GlinkQrtrSpike(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
       SendOpen ();
     }
     busy = CePoll ();                           /* WLAN copy engines (no-op until CeStart) */
+    WwanTxPoll ();
     if (IpaPoll ()) {
       busy = TRUE;
     }

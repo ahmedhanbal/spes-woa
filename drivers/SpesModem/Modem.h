@@ -5,6 +5,7 @@
 #pragma once
 #include "compat.h"
 #include "../spes_cfg.h"
+#include "../spes_wwan_if.h"
 
 #ifdef SPES_WIFICX
 #define MODEM_PARAMS       SPES_SVC_PARAMS(L"SpesWifi")
@@ -67,6 +68,10 @@ BOOLEAN        WwanRx(UINT32 DstPort, CONST UINT8 *Data, UINT32 Len);
 VOID           WwanPoll(VOID);
 VOID           WwanSummary(VOID);
 VOID           WwanIp4Rx(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len);
+VOID           WwanTxPoll(VOID);
+BOOLEAN        WwanTxQueue(CONST UCHAR *Ip4Pkt, ULONG Len);
+VOID           WwanSetClient(PFN_SPES_WWAN_RX RxFn, PVOID RxCtx);
+VOID           WwanGetConfig(SPES_WWAN_CONFIG *OutCfg);
 VOID           Smp2pIpaPoll(VOID);
 VOID           IpaSvcArrive(UINT32 Svc, UINT32 Inst, UINT32 Node, UINT32 Port);  /* ModemSvc.c */
 BOOLEAN        IpaSetup(VOID);                                                   /* ipa.c */

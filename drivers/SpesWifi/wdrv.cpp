@@ -15,7 +15,76 @@ static EVT_WDF_DRIVER_UNLOAD EvtDriverUnload;
 static EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
 static EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 
-static BOOLEAN g_GuardEnabled;
+static BOOLEAN   g_GuardEnabled;
+static WDFDEVICE g_WwanCtrlDev;
+
+static VOID EvtWwanIoctl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
+{
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    size_t info = 0;
+
+    UNREFERENCED_PARAMETER(Queue);
+    if (Code == IOCTL_SPES_WWAN_ATTACH) {
+        SPES_WWAN_ATTACH_IN *inBuf = NULL;
+        SPES_WWAN_ATTACH_OUT *outBuf = NULL;
+        if (InLen >= sizeof(*inBuf) && OutLen >= sizeof(*outBuf) &&
+            NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(*inBuf), (PVOID *)&inBuf, NULL)) &&
+            NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof(*outBuf), (PVOID *)&outBuf, NULL))) {
+            WwanSetClient(inBuf->RxFn, inBuf->RxCtx);
+            outBuf->TxFn     = WwanTxQueue;
+            outBuf->GetCfgFn = WwanGetConfig;
+            info   = sizeof(*outBuf);
+            status = STATUS_SUCCESS;
+        } else {
+            status = STATUS_BUFFER_TOO_SMALL;
+        }
+    } else if (Code == IOCTL_SPES_WWAN_DETACH) {
+        WwanSetClient(NULL, NULL);
+        status = STATUS_SUCCESS;
+    }
+    WdfRequestCompleteWithInformation(Request, status, info);
+}
+
+static VOID WwanCtrlCreate(WDFDRIVER Driver)
+{
+    PWDFDEVICE_INIT init;
+    UNICODE_STRING devName;
+    WDF_IO_QUEUE_CONFIG qcfg;
+    WDFDEVICE dev = NULL;
+    NTSTATUS status;
+
+    if (g_WwanCtrlDev != NULL) {
+        return;
+    }
+    init = WdfControlDeviceInitAllocate(Driver, &SDDL_DEVOBJ_SYS_ALL);
+    if (init == NULL) {
+        WLOG("WwanCtrlCreate: alloc failed\r\n");
+        return;
+    }
+    RtlInitUnicodeString(&devName, SPES_WWAN_DEV_NAME);
+    status = WdfDeviceInitAssignName(init, &devName);
+    if (NT_SUCCESS(status)) {
+        status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &dev);
+    }
+    if (!NT_SUCCESS(status)) {
+        if (init != NULL) {
+            WdfDeviceInitFree(init);
+        }
+        WLOG("WwanCtrlCreate: WdfDeviceCreate %08x\r\n", status);
+        return;
+    }
+    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&qcfg, WdfIoQueueDispatchParallel);
+    qcfg.EvtIoDeviceControl = EvtWwanIoctl;
+    status = WdfIoQueueCreate(dev, &qcfg, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+    if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(dev);
+        WLOG("WwanCtrlCreate: WdfIoQueueCreate %08x\r\n", status);
+        return;
+    }
+    WdfControlFinishInitializing(dev);
+    g_WwanCtrlDev = dev;
+    WLOG("WwanCtrlCreate: \\Device\\SpesWwan ready\r\n");
+}
 
 /*
  * Optional boot guard (registry BootGuard=1, default 0): sets GuardActive=1 at DeviceAdd
@@ -93,6 +162,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
+    WwanBridgeInit();
     WLOG("\r\n==== SpesWifi " SPES_WIFI_VERSION " ====\r\n");
     WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
     config.EvtDriverUnload = EvtDriverUnload;
@@ -162,6 +232,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     g_Wifi->Tlv.AllocationContext = 0;
     g_Wifi->Tlv.PeerVersion = WifiDeviceGetOsWdiVersion(device);
     WLOG("OS WDI version %08x (driver %08x)\r\n", g_Wifi->Tlv.PeerVersion, (ULONG)WDI_VERSION_LATEST);
+    WwanCtrlCreate(Driver);
     return STATUS_SUCCESS;
 }
 
@@ -203,6 +274,11 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 
     UNREFERENCED_PARAMETER(Translated);
     WLOG("ReleaseHardware\r\n");
+    WwanSetClient(NULL, NULL);
+    if (g_WwanCtrlDev != NULL) {
+        WdfObjectDelete(g_WwanCtrlDev);
+        g_WwanCtrlDev = NULL;
+    }
     GuardLeave();
     if (dev->ModemThread != NULL) {
         gModemStop = TRUE;

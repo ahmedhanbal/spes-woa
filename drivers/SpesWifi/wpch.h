@@ -7,6 +7,7 @@
 #include <ntddk.h>
 #include <ntintsafe.h>
 #include <wdf.h>
+#include <wdmsec.h>
 #include <netadaptercx.h>
 #include <netiodef.h>
 #include <wificx.h>
@@ -16,7 +17,7 @@
 #include "wlanif.h"
 #include "../spes_cfg.h"
 
-#define SPES_WIFI_VERSION  "v0.31"
+#define SPES_WIFI_VERSION  "v0.32"
 #define WIFI_PARAMS        SPES_SVC_PARAMS(L"SpesWifi")
 #define SPES_WIFI_TAG      'iWzT'
 

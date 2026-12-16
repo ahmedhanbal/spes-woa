@@ -177,6 +177,102 @@ STATIC UINT16  mPingSent, mPingReplies, mOtherIp4Rx;
 STATIC UINTN   mLastPingMs, mPingTxMs[8];
 STATIC BOOLEAN mDiagDumped;
 
+/* ---- Kernel bridge to SpesWwan NetAdapterCx driver ---- */
+#define WWAN_TXQ_N   64u
+#define WWAN_PKT_MAX 2048u
+
+typedef struct { UINT16 Len; UINT8 Data[WWAN_PKT_MAX]; } WWAN_TXQ_ENT;
+
+STATIC KSPIN_LOCK       mBridgeLock;
+STATIC BOOLEAN          mBridgeInit;
+STATIC PFN_SPES_WWAN_RX mClientRx;
+STATIC PVOID            mClientCtx;
+STATIC WWAN_TXQ_ENT    *mTxq;
+STATIC UINT32           mTxqHead, mTxqTail;
+
+VOID WwanBridgeInit(VOID)
+{
+  if (!mBridgeInit) {
+    KeInitializeSpinLock (&mBridgeLock);
+    mTxq = (WWAN_TXQ_ENT *)ExAllocatePool2 (POOL_FLAG_NON_PAGED, WWAN_TXQ_N * sizeof (WWAN_TXQ_ENT), SPES_POOL_TAG);
+    mBridgeInit = TRUE;
+  }
+}
+
+VOID WwanSetClient(PFN_SPES_WWAN_RX RxFn, PVOID RxCtx)
+{
+  KIRQL irql;
+
+  WwanBridgeInit ();
+  KeAcquireSpinLock (&mBridgeLock, &irql);
+  mClientRx  = RxFn;
+  mClientCtx = RxCtx;
+  KeReleaseSpinLock (&mBridgeLock, irql);
+  Out ("  wwan: SpesWwan client %a\r\n", RxFn != NULL ? "ATTACHED" : "detached");
+}
+
+VOID WwanGetConfig(SPES_WWAN_CONFIG *OutCfg)
+{
+  if (OutCfg == NULL) {
+    return;
+  }
+  ZeroMem (OutCfg, sizeof (*OutCfg));
+  OutCfg->Up       = (mLocalIp4 != 0);
+  OutCfg->LocalIp4 = mLocalIp4;
+  OutCfg->MaskIp4  = mMaskIp4;
+  OutCfg->GwIp4    = mGwIp4;
+  OutCfg->Dns1Ip4  = mDns1Ip4;
+  OutCfg->Dns2Ip4  = mDns2Ip4;
+  OutCfg->Mtu      = mMtu ? mMtu : 1500u;
+}
+
+BOOLEAN WwanTxQueue(CONST UCHAR *Ip4Pkt, ULONG Len)
+{
+  KIRQL irql;
+  BOOLEAN ok = FALSE;
+
+  if (!mBridgeInit || mTxq == NULL || mLocalIp4 == 0 || Len == 0 || Len > WWAN_PKT_MAX) {
+    return FALSE;
+  }
+  KeAcquireSpinLock (&mBridgeLock, &irql);
+  if (mTxqTail - mTxqHead < WWAN_TXQ_N) {
+    WWAN_TXQ_ENT *e = &mTxq[mTxqTail % WWAN_TXQ_N];
+    e->Len = (UINT16)Len;
+    CopyMem (e->Data, Ip4Pkt, Len);
+    mTxqTail++;
+    ok = TRUE;
+  }
+  KeReleaseSpinLock (&mBridgeLock, irql);
+  return ok;
+}
+
+VOID WwanTxPoll(VOID)
+{
+  KIRQL irql;
+  UINT8 buf[WWAN_PKT_MAX];
+  UINT16 len;
+  UINT32 budget = 32;
+
+  if (!mBridgeInit || mTxq == NULL) {
+    return;
+  }
+  while (budget-- != 0) {
+    len = 0;
+    KeAcquireSpinLock (&mBridgeLock, &irql);
+    if (mTxqHead != mTxqTail) {
+      WWAN_TXQ_ENT *e = &mTxq[mTxqHead % WWAN_TXQ_N];
+      len = e->Len;
+      CopyMem (buf, e->Data, len);
+      mTxqHead++;
+    }
+    KeReleaseSpinLock (&mBridgeLock, irql);
+    if (len == 0) {
+      break;
+    }
+    IpaTxIp4 (QMAP_MUX_ID, buf, len);
+  }
+}
+
 STATIC CONST CHAR8 *GetApn(VOID)
 {
   if (mApn[0] == 0) {
@@ -414,9 +510,17 @@ STATIC VOID SendIcmpPing(UINT32 DstIp4, UINT16 Seq)
 VOID WwanIp4Rx(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len)
 {
   UINT32 ihl;
+  KIRQL irql;
 
   if (Len < 20 || (Pkt[0] >> 4) != 4) {
     return;
+  }
+  if (mBridgeInit) {
+    KeAcquireSpinLock (&mBridgeLock, &irql);
+    if (mClientRx != NULL) {
+      mClientRx (mClientCtx, Pkt, Len);
+    }
+    KeReleaseSpinLock (&mBridgeLock, irql);
   }
   ihl = (UINT32)(Pkt[0] & 0x0Fu) * 4u;
   if (ihl < 20 || Len < ihl) {
@@ -425,14 +529,16 @@ VOID WwanIp4Rx(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len)
   if (Pkt[9] == 1 && Len >= ihl + 8 && Pkt[ihl] == 0) {
     UINT16 id  = (UINT16)((Pkt[ihl + 4] << 8) | Pkt[ihl + 5]);
     UINT16 seq = (UINT16)((Pkt[ihl + 6] << 8) | Pkt[ihl + 7]);
-    UINTN rtt  = (seq < ARRAY_SIZE (mPingTxMs) && mPingTxMs[seq] != 0) ? (ModemMs () - mPingTxMs[seq]) : 0;
-    mPingReplies++;
-    Out ("  wwan: *** PING REPLY mux=%u from %u.%u.%u.%u ttl=%u id=%04x seq=%u rtt=%u ms (%u B) ***\r\n",
-         MuxId, Pkt[12], Pkt[13], Pkt[14], Pkt[15], Pkt[8], id, seq, (UINT32)rtt, Len);
+    if (id == 0x5350) {
+      UINTN rtt = (seq < ARRAY_SIZE (mPingTxMs) && mPingTxMs[seq] != 0) ? (ModemMs () - mPingTxMs[seq]) : 0;
+      mPingReplies++;
+      Out ("  wwan: *** PING REPLY mux=%u from %u.%u.%u.%u ttl=%u id=%04x seq=%u rtt=%u ms (%u B) ***\r\n",
+           MuxId, Pkt[12], Pkt[13], Pkt[14], Pkt[15], Pkt[8], id, seq, (UINT32)rtt, Len);
+    }
     return;
   }
   mOtherIp4Rx++;
-  if (mOtherIp4Rx <= 10) {
+  if (mOtherIp4Rx <= 5) {
     Out ("  wwan: rx IPv4 mux=%u proto=%u %u.%u.%u.%u -> %u.%u.%u.%u (%u B)\r\n",
          MuxId, Pkt[9], Pkt[12], Pkt[13], Pkt[14], Pkt[15], Pkt[16], Pkt[17], Pkt[18], Pkt[19], Len);
   }
@@ -551,12 +657,12 @@ VOID WwanPoll(VOID)
 {
   UINTN now = ModemMs ();
 
-  if (mLocalIp4 != 0 && mPingSent >= 1 && mPingSent < 5 && now - mLastPingMs >= 2000) {
+  if (mLocalIp4 != 0 && mPingSent >= 1 && mPingSent < 2 && now - mLastPingMs >= 2000) {
     mLastPingMs = now;
     mPingSent++;
-    SendIcmpPing ((mPingSent == 4 && mDns1Ip4 != 0) ? mDns1Ip4 : 0x08080808u, mPingSent);
+    SendIcmpPing (0x08080808u, mPingSent);
   }
-  if (mLocalIp4 != 0 && mPingSent >= 5 && !mDiagDumped && now - mLastPingMs >= 3000) {
+  if (mLocalIp4 != 0 && mPingSent >= 2 && !mDiagDumped && now - mLastPingMs >= 2000) {
     UINT8 t[7] = { 0x01, 4, 0, 0xFF, 0, 0, 0 };    /* TX/RX ok, err, ovf, bytes */
     mDiagDumped = TRUE;
     IpaDebugDump ("after_pings");

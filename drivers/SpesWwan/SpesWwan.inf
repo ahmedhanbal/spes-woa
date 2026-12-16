@@ -1,0 +1,73 @@
+;
+; SpesWwan.inf - 4G LTE Mobile Data (Qualcomm IPA v4.2) for Redmi Note 11 (spes, SM6225)
+; Root-enumerated NetAdapterCx 2.2 virtual Ethernet adapter bridged to SpesWifi (\Device\SpesWwan).
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Net
+ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesWwan.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesWwan.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesWwan_Device.ndi, Root\SpesWwan
+
+[SpesWwan_Device.ndi.NT]
+CopyFiles          = SpesWwan_CopyFiles
+Characteristics    = 0x84       ; NCF_HAS_UI, NCF_PHYSICAL
+BusType            = 0          ; Internal
+AddReg             = SpesWwan_Reg
+*IfType            = 6          ; IF_TYPE_ETHERNET_CSMACD
+*MediaType         = 0          ; NdisMedium802_3
+*PhysicalMediaType = 14         ; NdisPhysicalMedium802_3
+
+[SpesWwan_CopyFiles]
+SpesWwan.sys
+
+[SpesWwan_Device.ndi.NT.Services]
+AddService = SpesWwan, 0x00000002, SpesWwan_Service
+
+[SpesWwan_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\SpesWwan.sys
+
+[SpesWwan_Device.ndi.NT.Wdf]
+KmdfService = SpesWwan, SpesWwan_WdfSection
+
+[SpesWwan_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[SpesWwan_Reg]
+HKR, Ndi,             Service,    0, "SpesWwan"
+HKR, Ndi\Interfaces,  UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces,  LowerRange, 0, "ethernet"
+HKR, NetworkInterface, *IfConnectorPresent, 0x00010001, 1
+HKR, NetworkInterface, *ConnectionType,     0x00010001, 1   ; NET_IF_CONNECTION_DEDICATED
+HKR, NetworkInterface, *DirectionType,      0x00010001, 0   ; NET_IF_DIRECTION_SENDRECEIVE
+HKR, NetworkInterface, *AccessType,         0x00010001, 2   ; NET_IF_ACCESS_BROADCAST
+HKR, NetworkInterface, *HardwareLoopback,   0x00010001, 0
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesWwan Installation Disk"
+DeviceDesc       = "Qualcomm IPA 4G LTE Mobile Data (Redmi Note 11)"
+ServiceName      = "SpesWwan"

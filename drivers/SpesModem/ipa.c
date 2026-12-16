@@ -194,9 +194,9 @@
 #define CMD_POOL_SLOTS        64u
 #define CMD_SLOT_BYTES        64u
 #define LAN_RX_BUFS           16u
-#define MODEM_RX_BUFS         32u
+#define MODEM_RX_BUFS         64u
 #define RX_BUF_BYTES          8192u
-#define MODEM_TX_BUFS         32u
+#define MODEM_TX_BUFS         64u
 #define TX_BUF_BYTES          4096u
 
 #define OFF_TRE_RINGS         0x00000u                                        /* 4 * 4K = 16K */
@@ -926,10 +926,20 @@ STATIC VOID HandleModemRxBuf(CONST UINT8 *Buf, UINT32 Len)
     BOOLEAN isCmd = (flags & 0x80u) != 0;
     UINT32 frameLen = 4u + (UINT32)pktLen + (csumDl ? 8u : 0u);
 
-    if (pktLen == 0 || off + 4u + pktLen > Len) {
+    if (pktLen == 0) {
+      /* IPA QMAP aggregation closes with a 4-byte zero-length EOF frame: normal, ignore */
+      if (Len == 4u) {
+        break;
+      }
       if (mRxEvents <= 10) {
         Out ("  ipa: rx bad qmap off %u len %u hdr %02x %02x %02x %02x\r\n",
              off, Len, Buf[off], Buf[off + 1], Buf[off + 2], Buf[off + 3]);
+      }
+      break;
+    }
+    if (off + 4u + pktLen > Len) {
+      if (mRxEvents <= 10) {
+        Out ("  ipa: rx trunc qmap off %u len %u pktLen %u\r\n", off, Len, pktLen);
       }
       break;
     }
