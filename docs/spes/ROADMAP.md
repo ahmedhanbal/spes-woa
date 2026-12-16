@@ -4,7 +4,7 @@ Order inside a section = planned order. "Works" means it was tried on the phone.
 
 ## Works
 
-Boot menu and start without a PC, display, touch, GPU desktop at 1025 MHz with hardware rotation, CPU at stock speeds, Wi-Fi, Bluetooth (Classic + BLE, pairing, file transfer), battery level, volume
+Boot menu and start without a PC, display, touch, GPU desktop at 1025 MHz with hardware rotation, CPU at stock speeds, Wi-Fi, 4G LTE mobile data (IPA v4.2 / GSI v4.0 + `SpesWwan`), Bluetooth (Classic + BLE, pairing, file transfer), hardware video decode (Qualcomm Venus VPU + Windows Media Foundation MFT for H.264/HEVC/VP9), battery level, volume
 buttons, stereo speakers, headphone jack (output, inline mic, and plug detection), dual-mic noise reduction (`AMIC1`+`AMIC3`), ADSP sensors hub (auto-brightness and auto-rotation with toggles), screen off on power lock and idle, screenshot button, restart into Android or OrangeFox.
 
 ## Now: feels like a phone
@@ -27,9 +27,9 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 
 ## Later, hard
 
-- [ ] Mobile data (needs the IPA data path; the cellular radio has to stay off until then)
+- [x] Mobile data: 4G LTE over IPA v4.2 / GSI v4.0 QMAP data plane (`SpesWifi` v0.32 `\Device\SpesWwan` bridge) + `SpesWwan` NetAdapterCx 2.2 Ethernet/DHCP/ARP virtual gateway (`Mobile Data` adapter, verified live on Ufone 4G LTE with ping, HTTPS, and browsing)
 - [ ] Full sleep / Modern Standby (S0ix) deep idle (needs PEP / driver D3 resume)
-- [ ] Hardware video decode (Qualcomm Venus VPU + Windows DXVA/MFT)
+- [x] Hardware video decode: Qualcomm Venus AR50_LITE VPU (`SpesVenus` v0.6 HFI v4 split DPB/OPB -> linear NV12) + Windows Media Foundation decoder MFT (`SpesVenusMft.dll`, H.264/HEVC/VP9 with automatic SW fallback for >1080p/busy)
 - [ ] Fingerprint sensor (`fpc1020`, `androidboot.fpsensor=fpc`, SPI + TrustZone)
 - [ ] Camera (very hard, may never work)
 

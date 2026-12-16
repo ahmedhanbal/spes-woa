@@ -290,3 +290,52 @@ Storage and boot:
       desync H4.
   - Verified live: Classic + BLE scanning (`OPPO A12` + 600+ BLE advertisements, 0 errors/stray bytes), pairing/connecting to Windows PC,
     and OBEX Bluetooth File Transfer (`fsquirt.exe`) received cleanly on the phone.
+
+
+## 18. Standard Windows Paths & Registry Configuration [measured 2026-12-16]
+
+- All legacy `C:\spes\*` flag files and firmware directories were migrated to standard Windows locations (`drivers/spes_cfg.h`):
+  - **Firmware**: `C:\Windows\System32\drivers\spes\fw\{image,bt,gpu}\` (`SPES_FW_ROOT`)
+  - **Sensor configs & ADSP libs**: `C:\ProgramData\spes\sensors\`
+  - **Driver logs**: `C:\Windows\Logs\spes\*.log` (`SPES_LOG_PATH(...)`)
+  - **User tools**: `C:\Program Files\Spes\Tools\`
+  - **Driver settings**: `HKLM\SYSTEM\CurrentControlSet\Services\<Driver>\Parameters` (e.g., `SpesWifi\Parameters\Apn`, `IpaEnable`, `SimEnable`, `DataEnable`, `BootGuard`, `SpesGpuW\Parameters\GpuMhz`, `SpesSensors` auto-brightness / auto-rotate registry toggles).
+
+## 19. 4G LTE Mobile Data [measured 2026-12-16, SpesWifi v0.32 + SpesWwan v0.4]
+
+- **IPA v4.2 / GSI v4.0 data plane (`drivers/SpesModem/ipa.c`, `wwan.c`)**:
+  - Hardware (`spes.dts`): IPA `0x01E00000`, GSI `0x01E04000`, `SHARED_MEM_SIZE = 0x415` (8,360 B), `FLAVOR_0 = 0x08090811`, `GSI HW_PARAM_2 = 0xe4046b59`.
+  - Allocates SMEM item `497`, configures IPA hw/resource groups, allocates a single contiguous write-combined DMA block with 4 KiB-aligned TRE/event rings, programs AP GSI ch 0..3 & ev 0..3 and modem GSI ch 0..3, runs `AP_COMMAND_TX` immediate commands (`mem_setup`, `table_setup`), installs default route to `AP_LAN_RX`, and binds `AP_MODEM_TX` (ch 0, ep 1) & `AP_MODEM_RX` (ch 3, ep 9) with 64 TX/RX buffers.
+  - **Critical `DPM OPEN_PORT` pipe order**: TLV `0x11` `{ EMBEDDED (4), iface 1, rx_ep = 1 (AP_MODEM_TX / IPA consumer), tx_ep = 9 (AP_MODEM_RX / IPA producer) }`. Reversing `{9, 1}` succeeds at DPM/WDS but causes the modem to skip `sram v4_filt(0x298)` (`0x9801`) so packets never route.
+  - **QMAP framing**: `WDA SET_DATA_FORMAT` link layer `2` (raw-IP), UL/DL aggregation `5` (QMAP, 4-byte BE header `[0x00, mux_id=1, len_hi, len_lo]`, silently ignoring 4-byte `00 00 00 00` QMAP EOF frames).
+- **Windows NetAdapterCx bridge (`drivers/spes_wwan_if.h`, `drivers/SpesWwan/driver.c`)**:
+  - `SpesWifi v0.32` exposes WDF control device `\Device\SpesWwan` (`IOCTL_SPES_WWAN_ATTACH` / `DETACH`) with spinlock-protected TX/RX callbacks and carrier config getter.
+  - `SpesWwan v0.4` (`Root\SpesWwan`, renamed `"Mobile Data"`, 50 Mbps) is a standalone NetAdapterCx 2.2 Ethernet (802.3) adapter with an in-kernel ARP responder (ignoring Windows' own DAD probes) and RFC 2131 DHCP server that automatically assigns the carrier IPv4 address, subnet mask, gateway, DNS servers, and MTU.
+  - Critical NetAdapterCx 2.2 pitfalls fixed:
+    - Never call `NetAdapterStop` manually inside `EvtDeviceReleaseHardware` (triggers `STATUS_ASSERTION_FAILURE` `0xc0000420` in `netadaptercx.sys`).
+    - Never set `pk->Layout.Layer3HeaderLength != 0` with `Layer3Type = NetPacketLayer3TypeIPv4UnspecifiedOptions` (`NetAdapterCx+0x328e0` asserts `Layer3HeaderLength == 0` via `brk #0xf001`); leave Layer 3 layout unset (`Layer2Type = Ethernet`, `Layer2HeaderLength = 14`), matching `SpesWifi`.
+    - `WdfTimerCreate` rejects `WdfExecutionLevelPassive` on a default-execution-level parent device (`0xc00000bb`); dispatch timer -> `WDFWORKITEM` runs cleanly at `PASSIVE_LEVEL`.
+  - **Wi-Fi + 4G LTE coexistence**: `fMinimizeConnections = 0`, `Wi-Fi` metric `15`, `Mobile Data` metric `500` so both stay connected simultaneously, Wi-Fi is preferred when connected, and 4G LTE takes over automatically when Wi-Fi is off.
+  - **Verified live on Ufone 4G LTE (`MCC 410 MNC 03`, APN `ufone.pinternet`, IPv4)**: automatic DHCP (`10.127.187.132`, gw `10.127.187.133`, DNS `39.39.39.39`), `ping 8.8.8.8` 3/3 0% loss (`112–160 ms`), `curl https://example.com` `HTTP/1.1 200 OK`, and live webpage loading in Microsoft Edge with Wi-Fi off.
+
+## 20. Qualcomm Venus Hardware Video Decode (`SpesVenus` v0.6 + `SpesVenusMft`) & `SpesBt` v0.7 Fix
+
+- **Hardware (`spes.dts`, `gcc-khaje.c`, live verified)**:
+  - Qualcomm Venus **AR50_LITE / VPU 6.0** (`0x05A00000`, `HW_VERSION = 0x4044014f` = `4.68.335`), HFI v4 (`HFI_VERSION_4XX`).
+  - Clocks & GDSCs: `GPLL11` (`0x0140B000`, Lucid Alpha PLL, 600 MHz), `gcc_video_venus_clk_src` (`0x01458060`, 240 MHz), `gcc_venus_gdsc` (`0x0145807C`) and `gcc_vcodec0_gdsc` (`0x01458098`), plus all Venus/VCODEC0 GCC AHB/AXI/SYS branch clocks.
+  - SMMU: `apps_smmu` (`0x0C600000`) pass-through CB10/CB11 mapped for `venus_ns` SIDs `0x860` (`SMR11`) and `0x880` (`SMR12`), `GFSR = 0`.
+  - Firmware: TrustZone PAS ID `9` loaded to `0x51400000` (`5 MiB`, 10 ELF segments from `C:\Windows\System32\drivers\spes\fw\image\venus.{mdt,b*}`), authenticated via `PAS_INIT_IMAGE`/`MEM_SETUP`/`AUTH_RESET`, followed by `SCM_MP_VIDEO_VAR(0, 0x70800000, 0x01000000, 0x24800000)` (4-arg QCOM SMCCC direct in `x5`) and `CPU_CS_VCICMD = 1` before `SCM_BOOT_SET_REM_STATE(1, 0)`.
+  - Firmware version: `14:VIDEO.VE.6.0-00049-PROD-1`. Decoder codecs `0x00007002` (**H.264, HEVC, VP8, VP9**), encoder codecs `0x0002b002`. AR50_LITE max resolution: `1920x1920` / `8160 MBs` (1080p).
+  - DMA window constraint: all Venus HFI/session DMA buffers must reside below `0xD8000000` (`VENUS_DMA_LO = 0x70800000`, `VENUS_DMA_HI = 0xD7FFFFFF`).
+- **Kernel driver (`drivers/SpesVenus/`, `Root\SpesVenus`, v0.6)**:
+  - Exposes `\Device\SpesVenus` (`\\.\SpesVenus`) with AppContainer-accessible SDDL (`SY`, `BA`, `WD`, `AC`) and IOCTLs in `drivers/spes_venus_if.h` (`GET_INFO`, `OPEN`, `CLOSE`, `DECODE_IN`, `DECODE_OUT`, `FLUSH`).
+  - Uses HFI v4 split DPB (`HFI_BUFFER_OUTPUT`, `NV12_UBWC`) + OPB (`HFI_BUFFER_OUTPUT2`, hardware-detiled linear `NV12`), dynamic `SEQ_CHANGED` reconfiguration, `KMUTEX` (`PASSIVE_LEVEL` safe for `VLog` + DMA), and single-owner session guard (`OwnerFile`).
+  - Verified live via `tvenus.exe`: `320x240` (10/10 frames, **58.9 fps**, valid pixel checksums, EOS) and `640x480` (15/15 frames, **49.3 fps**, 0 HFI errors/warnings).
+- **Windows Media Foundation MFT (`tools/venus/SpesVenusMft.cpp` -> `C:\Windows\System32\SpesVenusMft.dll`)**:
+  - Registers COM CLSID `{53504553-5645-4E55-534D-465444454301}` (`MFT_ENUM_FLAG_SYNCMFT`) for `H264`, `H264_ES`, `HEVC`, `VP90` -> `MFVideoFormat_NV12`, with `GetAttributes` (`MFT_SUPPORT_DYNAMIC_FORMAT_CHANGE = TRUE`) for UWP Media Player compatibility.
+  - Automatically falls back to `CLSID_CMSH264DecoderMFT` for >1080p H.264 streams (exceeding AR50_LITE's 8160 MB limit), non-NV12 output types, or secondary concurrent streams while Venus is busy.
+  - `C:\Program Files\Spes\Tools\ToggleVenusMft.ps1` (`enable`/`disable`/`status`) toggles system-wide Media Foundation H.264 routing (HEVC & VP9 are always primary).
+  - Verified live via `mftest.exe` (`IMFSourceReader`, no overrides): `320x240` MP4 (10/10 frames, **43.7 fps**) and `640x480` MP4 (15/15 frames, **38.2 fps**) decoded end-to-end through `SpesVenusMft.dll` -> `SpesVenus.sys` -> Qualcomm Venus hardware.
+- **`SpesBt` v0.7 `0x2B` (`PANIC_STACK_SWITCH`) fix**:
+  - `MEMORY.DMP` stack analysis traced `0x2B` kernel stack overflows to synchronous `IOCTL_BTHX_READ_HCI` completion inside `BthxEvtIoDeviceControl` recursing with `BTHMINI.sys` when multiple HCI events were queued.
+  - Fixed in `drivers/SpesBt/bthx.c` by always queuing `IOCTL_BTHX_READ_HCI` asynchronously and draining packets on `BthxRxThreadProc` via `RxKickEvent` in a flat `O(1)`-stack loop.
