@@ -10,6 +10,7 @@
 #define VENUS_MAX_OPB_BUFS      8u
 #define VENUS_MAX_INT_BUFS      16u
 #define VENUS_READY_Q_CAP       16u
+#define NUM_MBS_720P            (((1280u + 15u) >> 4) * ((736u + 15u) >> 4))
 
 #define ALIGN_UP(x, a)          (((x) + ((a) - 1u)) & ~((a) - 1u))
 
@@ -41,48 +42,77 @@ typedef struct _HFI_BUFREQ {
 } HFI_BUFREQ;
 
 typedef struct _VENUS_SESSION {
-    BOOLEAN     Active;
-    ULONG       Sid;
-    ULONG       Codec;
-    ULONG       Width;
-    ULONG       Height;
-    ULONG       CropW;
-    ULONG       CropH;
-    ULONG       YStride;
-    ULONG       YScanlines;
-    ULONG       UbwcSize;
-    ULONG       Nv12Size;
-    ULONG       FwMinDpb;
-    BOOLEAN     SeqConfigured;
-    BOOLEAN     EosReached;
-    BOOLEAN     Error;
+    BOOLEAN       Active;
+    WDFFILEOBJECT OwnerFile;
+    ULONG         Sid;
+    ULONG         Codec;
+    ULONG         Width;
+    ULONG         Height;
+    ULONG         CropW;
+    ULONG         CropH;
+    ULONG         YStride;
+    ULONG         YScanlines;
+    ULONG         UbwcSize;
+    ULONG         Nv12Size;
+    ULONG         FwMinDpb;
+    BOOLEAN       SeqConfigured;
+    BOOLEAN       EosReached;
+    BOOLEAN       Error;
 
-    DMA_BUF     InBufs[VENUS_MAX_IN_BUFS];
-    DMA_BUF     DpbBufs[VENUS_MAX_DPB_BUFS];
-    ULONG       DpbCount;
-    DMA_BUF     OpbBufs[VENUS_MAX_OPB_BUFS];
-    ULONG       OpbCount;
-    DMA_BUF     IntBufs[VENUS_MAX_INT_BUFS];
-    ULONG       IntCount;
+    /* Deferred sequence change (handled outside PumpMessages to avoid re-entrancy) */
+    BOOLEAN       PendingSeqChange;
+    ULONG         PendingW;
+    ULONG         PendingH;
+    ULONG         PendingCropW;
+    ULONG         PendingCropH;
+    ULONG         PendingMinCnt;
 
-    READY_FRAME ReadyQ[VENUS_READY_Q_CAP];
-    ULONG       ReadyHead;
-    ULONG       ReadyTail;
+    DMA_BUF       InBufs[VENUS_MAX_IN_BUFS];
+    DMA_BUF       DpbBufs[VENUS_MAX_DPB_BUFS];
+    ULONG         DpbCount;
+    DMA_BUF       OpbBufs[VENUS_MAX_OPB_BUFS];
+    ULONG         OpbCount;
+    DMA_BUF       IntBufs[VENUS_MAX_INT_BUFS];
+    ULONG         IntCount;
+
+    READY_FRAME   ReadyQ[VENUS_READY_Q_CAP];
+    ULONG         ReadyHead;
+    ULONG         ReadyTail;
 
     /* Sync wait state */
-    ULONG       WaitMsgType;
-    BOOLEAN     WaitDone;
-    ULONG       WaitErr;
-    HFI_BUFREQ  LastBufReqs[12];
-    ULONG       LastBufReqCount;
+    ULONG         WaitMsgType;
+    BOOLEAN       WaitDone;
+    ULONG         WaitErr;
+    HFI_BUFREQ    LastBufReqs[12];
+    ULONG         LastBufReqCount;
 
-    ULONG       FramesIn;
-    ULONG       FramesOut;
+    ULONG         FramesIn;
+    ULONG         FramesOut;
 } VENUS_SESSION;
 
 static VENUS_SESSION g_Sess;
-static FAST_MUTEX    g_SessLock;
-static BOOLEAN       g_LockInit;
+static KMUTEX        g_SessLock;
+static LONG          g_LockState; /* 0 = uninit, 1 = initing, 2 = ready */
+
+static VOID AcquireLock(VOID)
+{
+    if (g_LockState != 2) {
+        if (InterlockedCompareExchange(&g_LockState, 1, 0) == 0) {
+            KeInitializeMutex(&g_SessLock, 0);
+            InterlockedExchange(&g_LockState, 2);
+        } else {
+            while (g_LockState != 2) {
+                DelayMs(1);
+            }
+        }
+    }
+    KeWaitForSingleObject(&g_SessLock, Executive, KernelMode, FALSE, NULL);
+}
+
+static VOID ReleaseLock(VOID)
+{
+    KeReleaseMutex(&g_SessLock, FALSE);
+}
 
 /* ---------------- Sizing formulas (exact match to Venus AR50_LITE) ---------------- */
 
@@ -165,7 +195,7 @@ static VOID SendSetPropU32(ULONG Sid, ULONG PropId, const ULONG *Vals, ULONG Num
 
 static VOID SendSetBuf(ULONG Sid, ULONG BufType, ULONG BufSize, ULONG BufPa)
 {
-    ULONG pkt[10];
+    ULONG pkt[9];
     pkt[0] = 36u;
     pkt[1] = HFI_CMD_SESSION_SET_BUFFERS;
     pkt[2] = Sid;
@@ -173,6 +203,21 @@ static VOID SendSetBuf(ULONG Sid, ULONG BufType, ULONG BufSize, ULONG BufPa)
     pkt[4] = BufSize;
     pkt[5] = 0u; /* extradata_size */
     pkt[6] = BufSize;
+    pkt[7] = 1u; /* num_buffers */
+    pkt[8] = BufPa;
+    HfiWriteCmd(pkt);
+}
+
+static VOID SendReleaseBuf(ULONG Sid, ULONG BufType, ULONG BufSize, ULONG BufPa)
+{
+    ULONG pkt[9];
+    pkt[0] = 36u;
+    pkt[1] = HFI_CMD_SESSION_RELEASE_BUFFERS;
+    pkt[2] = Sid;
+    pkt[3] = BufType;
+    pkt[4] = BufSize;
+    pkt[5] = 0u; /* extradata_size */
+    pkt[6] = 1u; /* response_req */
     pkt[7] = 1u; /* num_buffers */
     pkt[8] = BufPa;
     HfiWriteCmd(pkt);
@@ -218,25 +263,24 @@ static VOID QueueEmptyBuf(ULONG Sid, DMA_BUF *B, ULONG FilledLen, ULONGLONG TsUs
     HfiWriteCmd(pkt);
 }
 
-/* Forward declaration for sequence change reconfiguration */
-static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, ULONG FwMinCnt);
+/* ---------------- Message pump (non-reentrant) ---------------- */
 
-/* ---------------- Message pump ---------------- */
+static UCHAR g_RxPkt[4096];
 
 static VOID PumpMessages(ULONG MaxPollMs)
 {
-    static UCHAR pkt[4096];
     ULONG pktBytes = 0, elapsed = 0;
 
     for (;;) {
         BOOLEAN gotAny = FALSE;
         HfiAckIntr();
-        while (HfiReadQueue(IFACEQ_MSG_IDX, pkt, sizeof(pkt), &pktBytes)) {
-            ULONG *dw = (ULONG *)pkt;
+        while (HfiReadQueue(IFACEQ_MSG_IDX, g_RxPkt, sizeof(g_RxPkt), &pktBytes)) {
+            ULONG *dw = (ULONG *)g_RxPkt;
             ULONG sz = dw[0], type = dw[1];
             gotAny = TRUE;
 
-            if (g_Sess.WaitMsgType != 0 && type == g_Sess.WaitMsgType) {
+            if (g_Sess.WaitMsgType != 0 && type == g_Sess.WaitMsgType &&
+                type != HFI_MSG_SESSION_PROPERTY_INFO) {
                 g_Sess.WaitDone = TRUE;
                 g_Sess.WaitErr  = (sz >= 16) ? dw[3] : 0u;
             }
@@ -254,17 +298,15 @@ static VOID PumpMessages(ULONG MaxPollMs)
                     }
                 }
             } else if (type == HFI_MSG_SESSION_EMPTY_BUFFER && sz >= 32) {
+                ULONG err = dw[3];
                 ULONG tag = dw[6];
+                if (err != 0) {
+                    VLog("  ETB_DONE err=0x%x tag=%u\r\n", err, tag);
+                }
                 if (tag < VENUS_MAX_IN_BUFS) {
                     g_Sess.InBufs[tag].InFw = FALSE;
                 }
             } else if (type == HFI_MSG_SESSION_FILL_BUFFER && sz >= 92) {
-                /* hfi_msg_session_fbd_uncompressed_plane0_pkt:
-                   dw[0]=size dw[1]=type dw[2]=sid dw[3]=stream_id dw[4]=view_id dw[5]=err
-                   dw[6]=ts_hi dw[7]=ts_lo dw[8]=flags dw[9..11]=mark/stats
-                   dw[12]=alloc_len dw[13]=filled_len dw[14]=offset
-                   dw[15]=frame_w dw[16]=frame_h dw[17]=start_x dw[18]=start_y
-                   dw[19]=in_tag dw[20]=in_tag2 dw[21]=out_tag dw[22]=pic_type dw[23]=pkt_buf */
                 ULONG streamId  = dw[3];
                 ULONG err       = dw[5];
                 ULONGLONG tsUs  = ((ULONGLONG)dw[6] << 32) | dw[7];
@@ -312,16 +354,17 @@ static VOID PumpMessages(ULONG MaxPollMs)
                 if (evId == HFI_EVENT_SESSION_ERROR || evId == HFI_EVENT_SYS_ERROR) {
                     VLog("  EVENT ERROR: id=%u d1=0x%x d2=0x%x\r\n", evId, d1, d2);
                     g_Sess.Error = TRUE;
-                } else if (d1 == HFI_EVENT_RELEASE_BUFFER_REF && sz >= 36) {
+                } else if (evId == HFI_EVENT_RELEASE_BUFFER_REF && sz >= 36) {
                     ULONG outTag = dw[8];
                     if (outTag < g_Sess.DpbCount && !g_Sess.DpbBufs[outTag].InFw && g_Sess.Active) {
                         QueueFillBuf(g_Sess.Sid, 0u, &g_Sess.DpbBufs[outTag], outTag);
                     }
-                } else if (d1 == HFI_EVENT_SEQ_CHANGED_INSUFFICIENT || d1 == HFI_EVENT_SEQ_CHANGED_SUFFICIENT) {
+                } else if (evId == HFI_EVENT_SESSION_SEQUENCE_CHANGED &&
+                           (d1 == HFI_EVENT_SEQ_CHANGED_INSUFFICIENT || d1 == HFI_EVENT_SEQ_CHANGED_SUFFICIENT)) {
                     ULONG nProps = d2;
                     ULONG newW = g_Sess.Width, newH = g_Sess.Height, cropW = 0, cropH = 0, minCnt = 8u;
                     const UCHAR *p = (const UCHAR *)&dw[6];
-                    const UCHAR *end = pkt + sz;
+                    const UCHAR *end = g_RxPkt + sz;
                     while (nProps > 0 && p + 4 <= end) {
                         ULONG pt = *(const ULONG *)p;
                         p += 4;
@@ -340,32 +383,50 @@ static VOID PumpMessages(ULONG MaxPollMs)
                         } else if (pt == HFI_PROPERTY_CONFIG_BUFFER_REQS && p + 32 <= end) {
                             minCnt = *(const ULONG *)(p + 12); /* hold_count = count_min on 4XX */
                             p += 32;
-                        } else if (pt == 0x1004u && p + 8 <= end) { p += 8; }      /* PROFILE_LEVEL */
-                        else if (pt == 0x1203007u && p + 8 <= end) { p += 8; }     /* BITDEPTH */
-                        else if (pt == 0x1203009u && p + 4 <= end) { p += 4; }     /* PIC_STRUCT */
-                        else if (pt == 0x120300au && p + 4 <= end) { p += 4; }     /* COLOUR_SPACE */
-                        else if (pt == 0x1204002u && p + 4 <= end) { p += 4; }     /* ENTROPY */
-                        else { break; }
+                        } else if (pt == HFI_PROPERTY_PARAM_PROFILE_LEVEL_CUR && p + 8 <= end) {
+                            p += 8;
+                        } else if (pt == HFI_PROPERTY_PARAM_VDEC_PIXEL_BITDEPTH && p + 8 <= end) {
+                            p += 8;
+                        } else if (pt == HFI_PROPERTY_PARAM_VDEC_PIC_STRUCT && p + 4 <= end) {
+                            p += 4;
+                        } else if (pt == HFI_PROPERTY_PARAM_VDEC_COLOUR_SPACE && p + 4 <= end) {
+                            p += 4;
+                        } else if (pt == HFI_PROPERTY_CONFIG_VDEC_ENTROPY && p + 4 <= end) {
+                            p += 4;
+                        } else {
+                            VLog("  SEQ_CHANGED unknown prop=0x%x (rem=%u)\r\n", pt, (ULONG)(end - p));
+                            break;
+                        }
                     }
                     if (cropW == 0) cropW = newW;
                     if (cropH == 0) cropH = newH;
                     VLog("  EVENT SEQ_CHANGED (%s): %ux%u crop %ux%u fw_min_cnt=%u\r\n",
                          (d1 == HFI_EVENT_SEQ_CHANGED_INSUFFICIENT) ? "insuff" : "suff",
                          newW, newH, cropW, cropH, minCnt);
-                    if (d1 == HFI_EVENT_SEQ_CHANGED_INSUFFICIENT) {
-                        HandleSeqChanged(newW, newH, cropW, cropH, minCnt);
+                    if (d1 == HFI_EVENT_SEQ_CHANGED_INSUFFICIENT || !g_Sess.SeqConfigured) {
+                        g_Sess.PendingSeqChange = TRUE;
+                        g_Sess.PendingW         = newW;
+                        g_Sess.PendingH         = newH;
+                        g_Sess.PendingCropW     = cropW;
+                        g_Sess.PendingCropH     = cropH;
+                        g_Sess.PendingMinCnt    = minCnt;
                     } else {
                         g_Sess.CropW = cropW;
                         g_Sess.CropH = cropH;
                     }
+                } else {
+                    VLog("  EVENT_NOTIFY: id=0x%x d1=0x%x d2=0x%x sz=%u\r\n", evId, d1, d2, sz);
                 }
+            } else if (g_Sess.WaitMsgType == 0 || type != g_Sess.WaitMsgType) {
+                VLog("  MSGQ: type=0x%x sz=%u d2=0x%x d3=0x%x\r\n",
+                     type, sz, sz >= 12 ? dw[2] : 0, sz >= 16 ? dw[3] : 0);
             }
         }
-        while (HfiReadQueue(IFACEQ_DBG_IDX, pkt, sizeof(pkt), &pktBytes)) {
+        while (HfiReadQueue(IFACEQ_DBG_IDX, g_RxPkt, sizeof(g_RxPkt), &pktBytes)) {
             if (pktBytes > 20) {
                 CHAR s[160];
                 ULONG slen = min(pktBytes - 20u, (ULONG)(sizeof(s) - 1));
-                RtlCopyMemory(s, pkt + 20, slen);
+                RtlCopyMemory(s, g_RxPkt + 20, slen);
                 s[slen] = '\0';
                 VLog("  FWDBG: %s\r\n", s);
             }
@@ -394,9 +455,31 @@ static BOOLEAN WaitForMsg(ULONG MsgType, ULONG TimeoutMs)
     return g_Sess.WaitDone && (g_Sess.WaitErr == 0);
 }
 
+static VOID ReleaseScratchIntBufs(VOID)
+{
+    ULONG i, dst = 0;
+    for (i = 0; i < g_Sess.IntCount; i++) {
+        DMA_BUF *b = &g_Sess.IntBufs[i];
+        BOOLEAN isPersist = (b->Type == HFI_BUFFER_INTERNAL_PERSIST ||
+                             b->Type == HFI_BUFFER_INTERNAL_PERSIST_1);
+        if (isPersist) {
+            if (dst != i) {
+                g_Sess.IntBufs[dst] = *b;
+                RtlZeroMemory(b, sizeof(*b));
+            }
+            dst++;
+        } else {
+            SendReleaseBuf(g_Sess.Sid, b->Type, b->Size, (ULONG)b->Pa);
+            WaitForMsg(HFI_MSG_SESSION_RELEASE_BUFFERS, 200);
+            FreeDma(b);
+        }
+    }
+    g_Sess.IntCount = dst;
+}
+
 static VOID QueryAndAllocIntBufs(BOOLEAN IncludePersist)
 {
-    ULONG cmd[4] = { 16u, HFI_CMD_SESSION_GET_PROPERTY, g_Sess.Sid, HFI_PROPERTY_CONFIG_BUFFER_REQS };
+    ULONG cmd[5] = { 20u, HFI_CMD_SESSION_GET_PROPERTY, g_Sess.Sid, 1u, HFI_PROPERTY_CONFIG_BUFFER_REQS };
     ULONG i, k;
 
     g_Sess.LastBufReqCount = 0;
@@ -405,6 +488,7 @@ static VOID QueryAndAllocIntBufs(BOOLEAN IncludePersist)
         VLog("  GET_PROPERTY(BUFFER_REQS) timeout\r\n");
         return;
     }
+    VLog("  BUFFER_REQS: %u entries\r\n", g_Sess.LastBufReqCount);
     for (i = 0; i < g_Sess.LastBufReqCount; i++) {
         HFI_BUFREQ *r = &g_Sess.LastBufReqs[i];
         BOOLEAN isScratch = (r->Type == HFI_BUFFER_INTERNAL_SCRATCH ||
@@ -412,6 +496,9 @@ static VOID QueryAndAllocIntBufs(BOOLEAN IncludePersist)
                              r->Type == HFI_BUFFER_INTERNAL_SCRATCH_2);
         BOOLEAN isPersist = (r->Type == HFI_BUFFER_INTERNAL_PERSIST ||
                              r->Type == HFI_BUFFER_INTERNAL_PERSIST_1);
+        if (r->Size > 0) {
+            VLog("    req type=%u sz=%u min=%u act=%u\r\n", r->Type, r->Size, r->HoldCount, r->CountActual);
+        }
         if (r->Type == HFI_BUFFER_OUTPUT && r->HoldCount > 0) {
             g_Sess.FwMinDpb = r->HoldCount;
         }
@@ -432,27 +519,35 @@ static VOID QueryAndAllocIntBufs(BOOLEAN IncludePersist)
 
 static VOID ConfigureOutputProps(ULONG W, ULONG H, ULONG DpbCnt, ULONG OpbCnt)
 {
-    ULONG fs[3], fmt[2], ms[2], am[2], cnt[3], sz[2];
+    ULONG fs[3], fmt[2], ms[2], cnt[3], sz[2], wm;
+    ULONG numMbs;
 
     g_Sess.Width    = W;
     g_Sess.Height   = H;
     g_Sess.Nv12Size = CalcNv12Size(W, H, &g_Sess.YStride, &g_Sess.YScanlines);
     g_Sess.UbwcSize = CalcNv12UbwcSize(W, H);
 
+    numMbs = (ALIGN_UP(H, 16u) * ALIGN_UP(W, 16u)) / 256u;
+    wm = (numMbs <= NUM_MBS_720P) ? 1u : 2u;
+    SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_WORK_MODE, &wm, 1);
+
     fs[0] = HFI_BUFFER_INPUT;   fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
     fs[0] = HFI_BUFFER_OUTPUT;  fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
-    fs[0] = HFI_BUFFER_OUTPUT2; fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
 
-    fmt[0] = HFI_BUFFER_OUTPUT;  fmt[1] = HFI_COLOR_FORMAT_NV12_UBWC;
-    SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_UNCOMPRESSED_FMT_SEL, fmt, 2);
     fmt[0] = HFI_BUFFER_OUTPUT2; fmt[1] = HFI_COLOR_FORMAT_NV12;
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_UNCOMPRESSED_FMT_SEL, fmt, 2);
 
     ms[0] = HFI_BUFFER_OUTPUT;  ms[1] = 0u; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_VDEC_MULTI_STREAM, ms, 2);
     ms[0] = HFI_BUFFER_OUTPUT2; ms[1] = 1u; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_VDEC_MULTI_STREAM, ms, 2);
 
-    am[0] = HFI_BUFFER_OUTPUT;  am[1] = HFI_BUFFER_MODE_DYNAMIC; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE, am, 2);
-    am[0] = HFI_BUFFER_OUTPUT2; am[1] = HFI_BUFFER_MODE_DYNAMIC; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_ALLOC_MODE, am, 2);
+    fmt[0] = HFI_BUFFER_OUTPUT;  fmt[1] = HFI_COLOR_FORMAT_NV12_UBWC;
+    SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_UNCOMPRESSED_FMT_SEL, fmt, 2);
+
+    fs[0] = HFI_BUFFER_OUTPUT2; fs[1] = W; fs[2] = H; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_FRAME_SIZE, fs, 3);
+
+    sz[0] = HFI_BUFFER_INPUT;   sz[1] = VENUS_IN_BUF_SIZE; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
+    sz[0] = HFI_BUFFER_OUTPUT2; sz[1] = g_Sess.Nv12Size;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
+    sz[0] = HFI_BUFFER_OUTPUT;  sz[1] = g_Sess.UbwcSize;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
 
     cnt[0] = HFI_BUFFER_INPUT;   cnt[1] = VENUS_MAX_IN_BUFS; cnt[2] = VENUS_MAX_IN_BUFS;
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
@@ -460,10 +555,6 @@ static VOID ConfigureOutputProps(ULONG W, ULONG H, ULONG DpbCnt, ULONG OpbCnt)
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
     cnt[0] = HFI_BUFFER_OUTPUT2; cnt[1] = OpbCnt; cnt[2] = OpbCnt;
     SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
-
-    sz[0] = HFI_BUFFER_INPUT;   sz[1] = VENUS_IN_BUF_SIZE; SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
-    sz[0] = HFI_BUFFER_OUTPUT;  sz[1] = g_Sess.UbwcSize;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
-    sz[0] = HFI_BUFFER_OUTPUT2; sz[1] = g_Sess.Nv12Size;   SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_SIZE_ACTUAL, sz, 2);
 }
 
 static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, ULONG FwMinCnt)
@@ -483,10 +574,14 @@ static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, U
     if (dpbCnt > VENUS_MAX_DPB_BUFS) dpbCnt = VENUS_MAX_DPB_BUFS;
 
     ConfigureOutputProps(NewW, NewH, dpbCnt, opbCnt);
+    ReleaseScratchIntBufs();
     QueryAndAllocIntBufs(FALSE);
 
     if (g_Sess.FwMinDpb > dpbCnt && g_Sess.FwMinDpb <= VENUS_MAX_DPB_BUFS) {
+        ULONG cnt[3];
         dpbCnt = g_Sess.FwMinDpb;
+        cnt[0] = HFI_BUFFER_OUTPUT; cnt[1] = dpbCnt; cnt[2] = dpbCnt;
+        SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL, cnt, 3);
     }
 
     for (i = 0; i < dpbCnt; i++) {
@@ -509,6 +604,18 @@ static VOID HandleSeqChanged(ULONG NewW, ULONG NewH, ULONG CropW, ULONG CropH, U
         QueueFillBuf(g_Sess.Sid, 1u, &g_Sess.OpbBufs[i], i);
     }
     g_Sess.SeqConfigured = TRUE;
+    PumpMessages(20);
+}
+
+static VOID ProcessPendingSeqChange(VOID)
+{
+    if (g_Sess.PendingSeqChange && g_Sess.Active) {
+        ULONG w = g_Sess.PendingW, h = g_Sess.PendingH;
+        ULONG cw = g_Sess.PendingCropW, ch = g_Sess.PendingCropH;
+        ULONG mc = g_Sess.PendingMinCnt;
+        g_Sess.PendingSeqChange = FALSE;
+        HandleSeqChanged(w, h, cw, ch, mc);
+    }
 }
 
 static VOID CloseSessionLocked(VOID)
@@ -522,6 +629,10 @@ static VOID CloseSessionLocked(VOID)
     WaitForMsg(HFI_MSG_SESSION_STOP, 300);
     SendSessCmdSimple(g_Sess.Sid, HFI_CMD_SESSION_RELEASE_RESOURCES);
     WaitForMsg(HFI_MSG_SESSION_RELEASE_RESOURCES, 300);
+    for (i = 0; i < g_Sess.IntCount; i++) {
+        SendReleaseBuf(g_Sess.Sid, g_Sess.IntBufs[i].Type, g_Sess.IntBufs[i].Size, (ULONG)g_Sess.IntBufs[i].Pa);
+        WaitForMsg(HFI_MSG_SESSION_RELEASE_BUFFERS, 100);
+    }
     SendSessCmdSimple(g_Sess.Sid, HFI_CMD_SYS_SESSION_END);
     WaitForMsg(HFI_MSG_SYS_SESSION_END, 300);
 
@@ -532,19 +643,22 @@ static VOID CloseSessionLocked(VOID)
     RtlZeroMemory(&g_Sess, sizeof(g_Sess));
 }
 
-VOID VenusDecodeCleanup(VOID)
+VOID VenusDecodeCleanup(WDFFILEOBJECT FileObj)
 {
-    if (!g_LockInit) return;
-    ExAcquireFastMutex(&g_SessLock);
-    CloseSessionLocked();
-    ExReleaseFastMutex(&g_SessLock);
+    AcquireLock();
+    if (g_Sess.Active && (FileObj == NULL || g_Sess.OwnerFile == FileObj)) {
+        CloseSessionLocked();
+    }
+    ReleaseLock();
 }
 
-static BOOLEAN OpenSessionLocked(const VENUS_OPEN_IN *In, VENUS_OPEN_OUT *Out)
+static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In, VENUS_OPEN_OUT *Out)
 {
-    ULONG initPkt[5], wm = 2u, i;
-    ULONG w = In->Width ? In->Width : 1280u;
-    ULONG h = In->Height ? In->Height : 720u;
+    ULONG initPkt[5], i;
+    /* Start at minimum AR50_LITE resolution (128x128) so first SPS always triggers SEQ_CHANGED_INSUFFICIENT */
+    ULONG initW = 128u, initH = 128u;
+    ULONG reqW = In->Width ? In->Width : 1280u;
+    ULONG reqH = In->Height ? In->Height : 720u;
 
     RtlZeroMemory(Out, sizeof(*Out));
     if (!g_Ready) {
@@ -553,38 +667,38 @@ static BOOLEAN OpenSessionLocked(const VENUS_OPEN_IN *In, VENUS_OPEN_OUT *Out)
     }
     CloseSessionLocked();
 
-    g_Sess.Sid   = 1u;
-    g_Sess.Codec = In->Codec ? In->Codec : VENUS_CODEC_H264;
-    g_Sess.CropW = w;
-    g_Sess.CropH = h;
+    g_Sess.Sid       = 1u;
+    g_Sess.OwnerFile = FileObj;
+    g_Sess.Codec     = In->Codec ? In->Codec : VENUS_CODEC_H264;
+    g_Sess.CropW     = reqW;
+    g_Sess.CropH     = reqH;
 
     initPkt[0] = 20u;
     initPkt[1] = HFI_CMD_SYS_SESSION_INIT;
     initPkt[2] = g_Sess.Sid;
-    initPkt[3] = HFI_DOMAIN_BASE_VDEC;
+    initPkt[3] = VIDC_SESSION_TYPE_DEC;
     initPkt[4] = g_Sess.Codec;
     HfiWriteCmd(initPkt);
     if (!WaitForMsg(HFI_MSG_SYS_SESSION_INIT, 500)) {
-        VLog("  SYS_SESSION_INIT failed (err=0x%x)\r\n", g_Sess.WaitErr);
+        VLog("  SYS_SESSION_INIT failed (done=%u err=0x%x)\r\n", g_Sess.WaitDone ? 1 : 0, g_Sess.WaitErr);
         Out->Status = 2;
         return FALSE;
     }
 
     g_Sess.Active = TRUE;
-    SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_WORK_MODE, &wm, 1);
-    ConfigureOutputProps(w, h, 8u, 6u);
+    ConfigureOutputProps(initW, initH, 8u, 6u);
     QueryAndAllocIntBufs(TRUE);
 
     SendSessCmdSimple(g_Sess.Sid, HFI_CMD_SESSION_LOAD_RESOURCES);
     if (!WaitForMsg(HFI_MSG_SESSION_LOAD_RESOURCES, 500)) {
-        VLog("  LOAD_RESOURCES failed (err=0x%x)\r\n", g_Sess.WaitErr);
+        VLog("  LOAD_RESOURCES failed (done=%u err=0x%x)\r\n", g_Sess.WaitDone ? 1 : 0, g_Sess.WaitErr);
         CloseSessionLocked();
         Out->Status = 3;
         return FALSE;
     }
     SendSessCmdSimple(g_Sess.Sid, HFI_CMD_SESSION_START);
     if (!WaitForMsg(HFI_MSG_SESSION_START, 500)) {
-        VLog("  SESSION_START failed (err=0x%x)\r\n", g_Sess.WaitErr);
+        VLog("  SESSION_START failed (done=%u err=0x%x)\r\n", g_Sess.WaitDone ? 1 : 0, g_Sess.WaitErr);
         CloseSessionLocked();
         Out->Status = 4;
         return FALSE;
@@ -598,26 +712,20 @@ static BOOLEAN OpenSessionLocked(const VENUS_OPEN_IN *In, VENUS_OPEN_OUT *Out)
         }
     }
 
-    VLog("OpenSession OK: codec=0x%x %ux%u stride=%u scl=%u nv12=%u\r\n",
-         g_Sess.Codec, w, h, g_Sess.YStride, g_Sess.YScanlines, g_Sess.Nv12Size);
+    VLog("OpenSession OK: codec=0x%x init=%ux%u req=%ux%u\r\n", g_Sess.Codec, initW, initH, reqW, reqH);
     Out->Status        = 0;
-    Out->Width         = w;
-    Out->Height        = h;
-    Out->YStride       = g_Sess.YStride;
-    Out->YScanlines    = g_Sess.YScanlines;
-    Out->OutFrameBytes = g_Sess.Nv12Size;
+    Out->Width         = reqW;
+    Out->Height        = reqH;
+    Out->OutFrameBytes = CalcNv12Size(reqW, reqH, &Out->YStride, &Out->YScanlines);
     return TRUE;
 }
 
 /* ---------------- IOCTL dispatcher ---------------- */
 
-NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, SIZE_T OutLen, SIZE_T *BytesOut)
+NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T InLen,
+                          PVOID OutBuf, SIZE_T OutLen, SIZE_T *BytesOut)
 {
     *BytesOut = 0;
-    if (!g_LockInit) {
-        ExInitializeFastMutex(&g_SessLock);
-        g_LockInit = TRUE;
-    }
 
     if (Code == IOCTL_VENUS_GET_INFO) {
         VENUS_INFO *info;
@@ -635,22 +743,22 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
         return STATUS_SUCCESS;
     }
 
-    ExAcquireFastMutex(&g_SessLock);
+    AcquireLock();
 
     if (Code == IOCTL_VENUS_OPEN) {
         if (InLen < sizeof(VENUS_OPEN_IN) || OutLen < sizeof(VENUS_OPEN_OUT) || !InBuf || !OutBuf) {
-            ExReleaseFastMutex(&g_SessLock);
+            ReleaseLock();
             return STATUS_INVALID_PARAMETER;
         }
-        OpenSessionLocked((const VENUS_OPEN_IN *)InBuf, (VENUS_OPEN_OUT *)OutBuf);
+        OpenSessionLocked(FileObj, (const VENUS_OPEN_IN *)InBuf, (VENUS_OPEN_OUT *)OutBuf);
         *BytesOut = sizeof(VENUS_OPEN_OUT);
-        ExReleaseFastMutex(&g_SessLock);
+        ReleaseLock();
         return STATUS_SUCCESS;
     }
 
     if (Code == IOCTL_VENUS_CLOSE) {
         CloseSessionLocked();
-        ExReleaseFastMutex(&g_SessLock);
+        ReleaseLock();
         return STATUS_SUCCESS;
     }
 
@@ -662,7 +770,7 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
             g_Sess.ReadyHead = g_Sess.ReadyTail = 0;
             g_Sess.EosReached = FALSE;
         }
-        ExReleaseFastMutex(&g_SessLock);
+        ReleaseLock();
         return STATUS_SUCCESS;
     }
 
@@ -670,17 +778,18 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
         const VENUS_DECODE_IN_HDR *ih;
         ULONG slot = MAXULONG, i, waitMs = 0;
         if (!g_Sess.Active || InLen < sizeof(VENUS_DECODE_IN_HDR) || !InBuf) {
-            ExReleaseFastMutex(&g_SessLock);
+            ReleaseLock();
             return STATUS_INVALID_DEVICE_STATE;
         }
         ih = (const VENUS_DECODE_IN_HDR *)InBuf;
         if (ih->DataLen > VENUS_IN_BUF_SIZE || sizeof(*ih) + ih->DataLen > InLen) {
-            ExReleaseFastMutex(&g_SessLock);
+            ReleaseLock();
             return STATUS_INVALID_PARAMETER;
         }
         /* Find a free input buffer (wait up to 200 ms pumping HFI) */
         while (waitMs <= 200u) {
             PumpMessages(0);
+            ProcessPendingSeqChange();
             for (i = 0; i < VENUS_MAX_IN_BUFS; i++) {
                 if (!g_Sess.InBufs[i].InFw) { slot = i; break; }
             }
@@ -689,7 +798,7 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
             waitMs += 2;
         }
         if (slot == MAXULONG) {
-            ExReleaseFastMutex(&g_SessLock);
+            ReleaseLock();
             return STATUS_DEVICE_BUSY;
         }
         if (ih->DataLen > 0) {
@@ -698,21 +807,23 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
         }
         QueueEmptyBuf(g_Sess.Sid, &g_Sess.InBufs[slot], ih->DataLen, ih->TimestampUs, ih->Flags, slot);
         g_Sess.FramesIn++;
-        /* Give Venus a tiny moment to emit SEQ_CHANGED on the very first SPS/PPS frame */
-        PumpMessages(g_Sess.SeqConfigured ? 2u : 30u);
-        ExReleaseFastMutex(&g_SessLock);
+        /* Give Venus a moment to emit SEQ_CHANGED on the very first SPS/PPS frame */
+        PumpMessages(g_Sess.SeqConfigured ? 2u : 50u);
+        ProcessPendingSeqChange();
+        ReleaseLock();
         return STATUS_SUCCESS;
     }
 
     if (Code == IOCTL_VENUS_DECODE_OUT) {
         VENUS_DECODE_OUT_HDR *oh;
         if (!g_Sess.Active || OutLen < sizeof(VENUS_DECODE_OUT_HDR) || !OutBuf) {
-            ExReleaseFastMutex(&g_SessLock);
+            ReleaseLock();
             return STATUS_INVALID_PARAMETER;
         }
         oh = (VENUS_DECODE_OUT_HDR *)OutBuf;
         RtlZeroMemory(oh, sizeof(*oh));
         PumpMessages(g_Sess.ReadyHead == g_Sess.ReadyTail ? 10u : 0u);
+        ProcessPendingSeqChange();
         if (g_Sess.ReadyHead != g_Sess.ReadyTail) {
             READY_FRAME rf = g_Sess.ReadyQ[g_Sess.ReadyHead % VENUS_READY_Q_CAP];
             DMA_BUF *opb = &g_Sess.OpbBufs[rf.OpbIdx];
@@ -738,10 +849,10 @@ NTSTATUS VenusHandleIoctl(ULONG Code, PVOID InBuf, SIZE_T InLen, PVOID OutBuf, S
             oh->Status = 1u;
             *BytesOut  = sizeof(*oh);
         }
-        ExReleaseFastMutex(&g_SessLock);
+        ReleaseLock();
         return STATUS_SUCCESS;
     }
 
-    ExReleaseFastMutex(&g_SessLock);
+    ReleaseLock();
     return STATUS_INVALID_DEVICE_REQUEST;
 }

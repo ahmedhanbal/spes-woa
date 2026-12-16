@@ -8,7 +8,7 @@
  */
 #include "venus.h"
 
-#define SPES_VENUS_VERSION      "v0.4"
+#define SPES_VENUS_VERSION      "v0.5"
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
 /* Hardware bases from spes.dts */
@@ -834,12 +834,14 @@ static BOOLEAN InitVenusHfi(VOID)
     Wr(g_Venus, CPU_CS_H2XSOFTINTEN, 1u);
     KeMemoryBarrier();
 
-    /* Send HFI_CMD_SYS_INIT and HFI_CMD_SYS_GET_PROPERTY(IMAGE_VERSION) */
+    /* Send HFI_CMD_SYS_INIT, IMAGE_VERSION, and enable FW ERROR|FATAL debug queue */
     {
         ULONG cmdInit[3] = { 12u, HFI_CMD_SYS_INIT, 1u };
         ULONG cmdVer[4]  = { 16u, HFI_CMD_SYS_GET_PROPERTY, 1u, HFI_PROPERTY_SYS_IMAGE_VERSION };
+        ULONG cmdDbg[6]  = { 24u, HFI_CMD_SYS_SET_PROPERTY, 1u, HFI_PROPERTY_SYS_DEBUG_CONFIG, 0x18u, 1u };
         HfiWriteCmd(cmdInit);
         HfiWriteCmd(cmdVer);
+        HfiWriteCmd(cmdDbg);
     }
 
     /* Poll MSGQ and DBGQ for up to 2 seconds */
@@ -958,14 +960,13 @@ static VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
     if (OutLen > 0) {
         WdfRequestRetrieveOutputBuffer(Request, OutLen, &outBuf, NULL);
     }
-    st = VenusHandleIoctl(Code, inBuf, InLen, outBuf, OutLen, &bytesOut);
+    st = VenusHandleIoctl(WdfRequestGetFileObject(Request), Code, inBuf, InLen, outBuf, OutLen, &bytesOut);
     WdfRequestCompleteWithInformation(Request, st, bytesOut);
 }
 
 static VOID EvtFileClose(WDFFILEOBJECT FileObj)
 {
-    UNREFERENCED_PARAMETER(FileObj);
-    VenusDecodeCleanup();
+    VenusDecodeCleanup(FileObj);
 }
 
 static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
@@ -973,7 +974,7 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     UNREFERENCED_PARAMETER(Device);
     UNREFERENCED_PARAMETER(Translated);
 
-    VenusDecodeCleanup();
+    VenusDecodeCleanup(NULL);
     if (g_InitThread != NULL) {
         KeWaitForSingleObject(g_InitThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(g_InitThread);
