@@ -173,14 +173,9 @@ STATIC UINT32  mPdh;
 
 STATIC BOOLEAN DataOn(VOID)
 {
-  EFI_FILE_PROTOCOL *root = SvcRoot (), *f = NULL;
-
   if (mDataOn < 0) {
-    mDataOn = (root != NULL && !EFI_ERROR (root->Open (root, &f, L"\\data.on", EFI_FILE_MODE_READ, 0))) ? 1 : 0;
-    if (f != NULL) {
-      f->Close (f);
-    }
-    Out ("  wwan: C:\\spes\\fw\\data.on %a: data call %a\r\n", mDataOn ? "present" : "missing", mDataOn ? "ON" : "off");
+    mDataOn = SpesRegGetDword (MODEM_PARAMS, L"DataEnable", 0) != 0 ? 1 : 0;
+    Out ("  wwan: DataEnable=%u: data call %a\r\n", (UINT32)mDataOn, mDataOn ? "ON" : "off");
   }
   return mDataOn == 1;
 }
@@ -529,14 +524,10 @@ STATIC VOID Dump(CONST CHAR8 *Tag, CONST UINT8 *V, UINT16 L)
 STATIC BOOLEAN SimOn(VOID)
 {
   STATIC INT8 on = -1;
-  EFI_FILE_PROTOCOL *root = SvcRoot (), *f = NULL;
 
   if (on < 0) {
-    on = (root != NULL && !EFI_ERROR (root->Open (root, &f, L"\\sim.on", EFI_FILE_MODE_READ, 0))) ? 1 : 0;
-    if (f != NULL) {
-      f->Close (f);
-    }
-    Out ("  wwan: C:\\spes\\fw\\sim.on %a: SIM provisioning %a\r\n", on ? "present" : "missing", on ? "ON" : "off");
+    on = SpesRegGetDword (MODEM_PARAMS, L"SimEnable", 0) != 0 ? 1 : 0;
+    Out ("  wwan: SimEnable=%u: SIM provisioning %a\r\n", (UINT32)on, on ? "ON" : "off");
   }
   return on == 1;
 }

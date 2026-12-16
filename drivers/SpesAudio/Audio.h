@@ -8,6 +8,8 @@
  */
 #pragma once
 #include "compat.h"
+#include "../spes_cfg.h"
+#define AUDIO_PARAMS       SPES_SVC_PARAMS(L"SpesAudio")
 
 extern UINTN gSmemVa, gApcsVa, gGicdVa;
 #define SMEM_BASE          gSmemVa

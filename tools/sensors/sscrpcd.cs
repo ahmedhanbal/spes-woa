@@ -1,6 +1,6 @@
 // User-mode FastRPC reverse-RPC listener for ADSP sensorspd on Redmi Note 11 (spes / SM6225).
 // Attaches to SENSORS_PD (pd=2) over SpesAudio's fastrpcglink-apps-dsp GLINK channel using
-// apps SMMU SID 0x1C3 (compute-cb@3) and serves sensor configs/registry from C:\spes\sensors\.
+// apps SMMU SID 0x1C3 (compute-cb@3) and serves sensor configs/registry from C:\ProgramData\spes\sensors\.
 // Usage: sscrpcd.exe [-v] [rootdir]
 using System;
 using System.Collections.Generic;
@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 class Sscrpcd {
     const uint GENERIC_READ = 0x80000000u, GENERIC_WRITE = 0x40000000u, OPEN_EXISTING = 3;
@@ -40,7 +41,7 @@ class Sscrpcd {
     static ulong gBufPa, gDmaBase;
     static uint gBufSize = 262144;
     static uint gSeq = 0;
-    static string gRoot = @"C:\spes\sensors";
+    static string gRoot = @"C:\ProgramData\spes\sensors";
     static bool gVerbose = false;
 
     static uint MmRd(ulong pa) {

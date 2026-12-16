@@ -11,7 +11,7 @@
 #include <wdf.h>
 #include "Modem.h"
 
-#define SPES_MODEM_VERSION "v0.13"
+#define SPES_MODEM_VERSION "v0.14"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;
@@ -22,24 +22,6 @@ static EVT_WDF_DEVICE_D0_EXIT SpesEvtD0Exit;
 static PKTHREAD g_Thread;
 static BOOLEAN  g_Started;
 
-/* Consume C:\spes\modem.arm: TRUE if it existed (and is now deleted). */
-static BOOLEAN ArmConsume(VOID)
-{
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\modem.arm");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, DELETE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN,
-                                 FILE_DELETE_ON_CLOSE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                                 NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
-
 static VOID ModemThread(PVOID Context)
 {
     EFI_STATUS s;
@@ -49,11 +31,11 @@ static VOID ModemThread(PVOID Context)
     KeSetSystemAffinityThreadEx((KAFFINITY)1);
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
-    if (!ArmConsume()) {
-        LogPrint("C:\\spes\\modem.arm missing: modem not started (run install.cmd to arm)\r\n");
+    if (SpesRegGetDword(MODEM_PARAMS, L"AutoBoot", 0) == 0) {
+        LogPrint("AutoBoot=0: standalone modem not started\r\n");
         PsTerminateSystemThread(STATUS_SUCCESS);
     }
-    LogPrint("armed: booting the modem\r\n");
+    LogPrint("booting the modem\r\n");
     ExSetTimerResolution(10000, TRUE);                 /* 1 ms sleeps in the polling loop */
     s = ModemPasTest();
     ModemOut("  ModemPasTest: %r%a\r\n", s, gModemStop ? " (driver stop)" : "");

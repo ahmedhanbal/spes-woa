@@ -142,6 +142,7 @@ static LONG64 g_StatStart;
 static ULONG g_Notifies, g_Done;
 static volatile LONG g_FlipOverrun, g_FlipImm;   /* v0.45.4: flips replacing a pending one / FlipImmediate flips */
 static ULONG g_FlipHeld;                         /* flips held back for pacing in the current second */
+static BOOLEAN g_FpsLog;                         /* registry FpsLog (default 0) */
 
 static VOID VsyncNotify(BOOLEAN flip)
 {
@@ -234,13 +235,16 @@ static VOID VsyncWork(BOOLEAN periodicTick)
         g_StatStart = now;
     } else if (now - g_StatStart >= 10000000LL) {
         LONG f = InterlockedExchange(&g_FlipCount, 0);
-        if (f != 0) {
+        if (f != 0 && g_FpsLog) {
             LogPrint("fps: %u shown/s, %ld flips/s, %u done, %u held, %ld overrun, %ld immediate | vsync notifies %u "
                      "(%u timer ticks) in %lld ms | timer cb %lld..%lld avg %lld us (%s, %u waits for the MDP latch, "
                      "%u deferred to the GPU fence)\n", g_Shown, f, g_Done, g_FlipHeld,
                      InterlockedExchange(&g_FlipOverrun, 0), InterlockedExchange(&g_FlipImm, 0), g_Notifies, g_Ticks,
                      (now - g_StatStart) / 10000, g_CbMin / 10, g_CbMax / 10, g_CbAvg / 10,
                      g_DirectActive ? "direct" : "copy", g_FlipWaits, g_DeferCount);
+        } else {
+            InterlockedExchange(&g_FlipOverrun, 0);
+            InterlockedExchange(&g_FlipImm, 0);
         }
         g_StatStart = now;
         g_Ticks = 0;
@@ -536,20 +540,11 @@ NTSTATUS DispStart(PDXGKRNL_INTERFACE Dxgk)
     LogPrint("framebuffer mapped at %p\n", g_Fb);
     InitBrightness();
     DispSurveyMdp();
+    g_FpsLog = SpesRegGetDword(TGPU_PARAMS, L"FpsLog", 0) != 0;
     if (g_Mdp == NULL) {
         PHYSICAL_ADDRESS mpa;
-        UNICODE_STRING nd = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\gpuw.nodirect");
-        OBJECT_ATTRIBUTES oa;
-        IO_STATUS_BLOCK iosb;
-        HANDLE h;
-        BOOLEAN off = FALSE;
+        BOOLEAN off = SpesRegGetDword(TGPU_PARAMS, L"DirectScanout", 1) == 0;
 
-        InitializeObjectAttributes(&oa, &nd, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                    FILE_SHARE_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-            ZwClose(h);
-            off = TRUE;
-        }
         mpa.QuadPart = 0x05E00000LL;
         g_Mdp = (volatile UCHAR *)MmMapIoSpaceEx(mpa, 0x90000, PAGE_READWRITE | PAGE_NOCACHE);
         if (g_Mdp != NULL) {
@@ -558,7 +553,7 @@ NTSTATUS DispStart(PDXGKRNL_INTERFACE Dxgk)
             g_DirectOk = !off && g_FbAddr == (ULONG)g_Post.PhysicAddress.QuadPart && g_FbStride == g_Post.Pitch;
         }
         LogPrint("direct scanout: %s (VIG0 addr %08x stride %u%s)\n", g_DirectOk ? "on" : "off", g_FbAddr, g_FbStride,
-                 off ? ", gpuw.nodirect" : "");
+                 off ? ", DirectScanout=0" : "");
     }
 
     g_NextVsync = (LONG64)KeQueryInterruptTime() + VSYNC_PERIOD;
@@ -612,54 +607,13 @@ VOID DispGetPostInfo(DXGK_DISPLAY_INFORMATION *Info)
 
 /* ---------------------------------------------------------------- children / EDID */
 
-static LONG ReadCfg(LONG *Vot, LONG *Hpd)
-{
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\gpuw.cfg");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-    CHAR buf[32];
-    LONG v[2] = { 0x7FFFFFFF, 0x7FFFFFFF };
-    ULONG i, n = 0;
-    BOOLEAN neg = FALSE, any = FALSE;
-    LONG cur = 0;
-
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-                                FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        RtlZeroMemory(buf, sizeof(buf));
-        if (NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &iosb, buf, sizeof(buf) - 1, NULL, NULL))) {
-            for (i = 0; i <= iosb.Information && n < 2; i++) {
-                CHAR c = buf[i];
-                if (c == '-') {
-                    neg = TRUE;
-                } else if (c >= '0' && c <= '9') {
-                    cur = cur * 10 + (c - '0');
-                    any = TRUE;
-                } else {
-                    if (any) {
-                        v[n++] = neg ? -cur : cur;
-                    }
-                    cur = 0;
-                    any = neg = FALSE;
-                }
-            }
-        }
-        ZwClose(h);
-    }
-    *Vot = v[0];
-    *Hpd = v[1];
-    return (LONG)n;
-}
-
 NTSTATUS DispQueryChildRelations(PDXGK_CHILD_DESCRIPTOR Rel, ULONG Size)
 {
-    LONG vot = (LONG)D3DKMDT_VOT_INTERNAL, hpd = (LONG)HpdAwarenessAlwaysConnected, cv, ch;
+    LONG vot = (LONG)D3DKMDT_VOT_INTERNAL, hpd = (LONG)HpdAwarenessAlwaysConnected;
+    ULONG v;
 
-    /* POST/ACPI adapter: the panel is the internal display (C:\spes\gpuw.cfg "<vot> <hpd>" overrides) */
-    ReadCfg(&cv, &ch);
-    if (cv != 0x7FFFFFFF) vot = cv;
-    if (ch != 0x7FFFFFFF) hpd = ch;
+    if (SpesRegHasDword(TGPU_PARAMS, L"ChildVot", &v)) vot = (LONG)v;
+    if (SpesRegHasDword(TGPU_PARAMS, L"ChildHpd", &v)) hpd = (LONG)v;
     LogPrint("QueryChildRelations: size %u (%u slots) vot %d hpd %d\n", Size, Size / sizeof(*Rel), vot, hpd);
     if (Size < 2 * sizeof(*Rel)) {
         return STATUS_BUFFER_TOO_SMALL;
@@ -1198,7 +1152,9 @@ static NTSTATUS APIENTRY BlSet(HANDLE Ctx, UCHAR Pct)
     KeWaitForSingleObject(&g_BlLock, Executive, KernelMode, FALSE, NULL);
     done = DsiDcsLong(cmd, sizeof(cmd));
     KeReleaseMutex(&g_BlLock, FALSE);
-    LogPrint("brightness %u%% -> 0x%03x: %s\n", Pct, level, done ? "done" : "NO DONE");
+    if (!done) {
+        LogPrint("brightness %u%% -> 0x%03x: NO DONE\n", Pct, level);
+    }
     return done ? STATUS_SUCCESS : STATUS_IO_TIMEOUT;
 }
 

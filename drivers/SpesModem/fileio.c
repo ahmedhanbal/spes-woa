@@ -5,7 +5,7 @@
  */
 #include "Modem.h"
 
-#define FW_ROOT     L"\\??\\C:\\spes\\fw"
+#define FW_ROOT     SPES_FW_ROOT
 #define BOUNCE_SIZE 0x40000
 
 CONST GUID gEfiFileInfoGuid = { 0x09576e92, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } };

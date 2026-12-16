@@ -5,6 +5,7 @@
 #include <vhf.h>
 #include <ntstrsafe.h>
 
+#include "../spes_cfg.h"
 #include "hw.h"
 
 #define SPES_POOL_TAG 'zpoT'
@@ -103,10 +104,11 @@ typedef struct _DEVICE_CONTEXT {
     ULONG        MaxRawX, MaxRawY;
     USHORT       ActiveMask;                     /* contact ids reported down last frame */
     USHORT       LastX[TS_MAX_CONTACTS], LastY[TS_MAX_CONTACTS];
-    BOOLEAN      MouseMode;                      /* C:/touch.mouse: report an absolute mouse instead of touch */
+    BOOLEAN      MouseMode;                      /* registry MouseMode=1: report an absolute mouse instead of touch */
     BOOLEAN      MouseDown;
     UCHAR        MouseId;                        /* contact that moves the mouse */
-    BOOLEAN      GesturesOn;                     /* unless C:/spes/gestures.off exists */
+    BOOLEAN      GesturesOn;                     /* registry Gestures (default 1) */
+    BOOLEAN      DebugLog;                       /* registry DebugLog (default 0): per-touch raw/rate logs */
     GESTURE      Gesture;
 } DEVICE_CONTEXT, *PDEVICE_CONTEXT;
 

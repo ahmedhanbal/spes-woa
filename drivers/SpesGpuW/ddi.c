@@ -31,35 +31,11 @@ typedef struct _TGPU_CONTEXT {
 static TGPU_ADAPTER *g_Adapter;
 
 /* ---------------------------------------------------------------- hang guard
- * C:\spes\gpuw.guard is created at StartDevice and deleted after 60 s of normal life. If it is
- * still there at the next StartDevice, the previous start hung the system: refuse to start. */
+ * Opt-in via registry BootGuard=1 (default 0: UEFI menu already provides "Windows (no GPU)").
+ * When enabled, GuardActive=1 is set at StartDevice and cleared after 30 s, on StopDevice,
+ * and on D3/shutdown so clean reboots never trip it. */
 
-#define GUARD_PATH L"\\??\\C:\\spes\\gpuw.guard"
-
-static BOOLEAN GuardFile(BOOLEAN Create, BOOLEAN Delete)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-    NTSTATUS st;
-
-    RtlInitUnicodeString(&name, GUARD_PATH);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    st = ZwCreateFile(&h, (Delete ? DELETE : FILE_READ_ATTRIBUTES) | SYNCHRONIZE, &oa, &iosb, NULL,
-                      FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_DELETE, Create ? FILE_OPEN_IF : FILE_OPEN,
-                      (Delete ? FILE_DELETE_ON_CLOSE : 0) | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                      NULL, 0);
-    if (!NT_SUCCESS(st)) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
-
-/* v0.19: the thread must never outlive the driver image. v0.17/v0.18 slept 60 s blindly; a driver
-   update within that minute unloaded the image under the sleeping thread -> bugcheck 0xCE. Now it
-   waits on g_GuardStop, and StopDevice/Unload signal it and wait for the thread to exit. */
+static BOOLEAN g_GuardEnabled;
 static KEVENT g_GuardStop;
 static PKTHREAD g_GuardThread;
 
@@ -69,11 +45,10 @@ static VOID GuardThread(PVOID Ctx)
     LARGE_INTEGER d;
     NTSTATUS st;
     UNREFERENCED_PARAMETER(Ctx);
-    d.QuadPart = -10000000LL * 60;
+    d.QuadPart = -10000000LL * 30;
     st = KeWaitForSingleObject(&g_GuardStop, Executive, KernelMode, FALSE, &d);
-    /* alive 60 s, or stopped cleanly before that: either way the start did not hang the system */
-    GuardFile(FALSE, TRUE);
-    LogPrint("guard: %s (Dxgkrnl fence %u), guard file removed\n", st == STATUS_TIMEOUT ? "alive 60 s" : "stopped",
+    SpesRegDeleteValue(TGPU_PARAMS, L"GuardActive");
+    LogPrint("guard: %s (Dxgkrnl fence %u), GuardActive cleared\n", st == STATUS_TIMEOUT ? "alive 30 s" : "stopped",
              g_Adapter != NULL ? g_Adapter->LastCompletedFence : 0);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
@@ -99,6 +74,9 @@ static VOID GuardStop(VOID)
         KeWaitForSingleObject(g_GuardThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(g_GuardThread);
         g_GuardThread = NULL;
+    }
+    if (g_GuardEnabled) {
+        SpesRegDeleteValue(TGPU_PARAMS, L"GuardActive");
     }
 }
 
@@ -215,12 +193,15 @@ static NTSTATUS TgStartDevice(const PVOID Ctx, PDXGK_START_INFO StartInfo, PDXGK
     TGPU_ADAPTER *a = (TGPU_ADAPTER *)Ctx;
 
     UNREFERENCED_PARAMETER(StartInfo);
-    if (GuardFile(FALSE, FALSE)) {
-        LogPrint("StartDevice: C:\\spes\\gpuw.guard exists (previous start hung?) -> refusing to start\n");
-        return STATUS_UNSUCCESSFUL;
+    g_GuardEnabled = SpesRegGetDword(TGPU_PARAMS, L"BootGuard", 0) != 0;
+    if (g_GuardEnabled) {
+        if (SpesRegGetDword(TGPU_PARAMS, L"GuardActive", 0) != 0) {
+            LogPrint("StartDevice: BootGuard=1 and GuardActive=1 (previous start hung?) -> refusing to start\n");
+            return STATUS_UNSUCCESSFUL;
+        }
+        SpesRegSetDword(TGPU_PARAMS, L"GuardActive", 1);
+        GuardStart();
     }
-    GuardFile(TRUE, FALSE);
-    GuardStart();
     RtlCopyMemory(&a->Dxgk, Dxgk, sizeof(a->Dxgk));
     {
         DXGK_DEVICE_INFO di;
@@ -293,11 +274,12 @@ static VOID TgDpcRoutine(const PVOID Ctx)
 
 static NTSTATUS TgSetPowerState(const PVOID Ctx, ULONG Uid, DEVICE_POWER_STATE Ps, POWER_ACTION Action)
 {
-    LogPrint("%s\n", "TgSetPowerState");
     UNREFERENCED_PARAMETER(Ctx);
     UNREFERENCED_PARAMETER(Uid);
-    UNREFERENCED_PARAMETER(Ps);
-    UNREFERENCED_PARAMETER(Action);
+    if (g_GuardEnabled && (Ps == PowerDeviceD3 || Action == PowerActionShutdown || Action == PowerActionShutdownReset ||
+                           Action == PowerActionShutdownOff)) {
+        SpesRegDeleteValue(TGPU_PARAMS, L"GuardActive");
+    }
     return STATUS_SUCCESS;
 }
 

@@ -349,7 +349,7 @@ NTSTATUS QcaWcn3990Init(PDEVICE_CONTEXT Ctx)
     ULONG operBaud = 3000000;
     UCHAR operCode = QCA_BAUDRATE_3000000;
 
-    if (BtFileExists(L"\\??\\C:\\spes\\bt.slow")) {
+    if (SpesRegGetDword(BT_PARAMS, L"SlowBaud", 0) != 0) {
         operBaud = 115200;
         operCode = QCA_BAUDRATE_115200;
     }
@@ -406,11 +406,11 @@ NTSTATUS QcaWcn3990Init(PDEVICE_CONTEXT Ctx)
 
     /* Step 5: Download rampatch + NVM (WCN3950 uses cmbtfw/cmnv, WCN3990 uses crbtfw/crnv) */
     if (Ctx->IsWcn3950) {
-        RtlStringCbPrintfW(patchPath, sizeof(patchPath), L"\\??\\C:\\spes\\fw\\bt\\cmbtfw%02x.tlv", Ctx->RomVer);
-        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   L"\\??\\C:\\spes\\fw\\bt\\cmnv%02x.bin",   Ctx->RomVer);
+        RtlStringCbPrintfW(patchPath, sizeof(patchPath), SPES_FW_ROOT L"\\bt\\cmbtfw%02x.tlv", Ctx->RomVer);
+        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   SPES_FW_ROOT L"\\bt\\cmnv%02x.bin",   Ctx->RomVer);
     } else {
-        RtlStringCbPrintfW(patchPath, sizeof(patchPath), L"\\??\\C:\\spes\\fw\\bt\\crbtfw%02x.tlv", Ctx->RomVer);
-        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   L"\\??\\C:\\spes\\fw\\bt\\crnv%02x.bin",   Ctx->RomVer);
+        RtlStringCbPrintfW(patchPath, sizeof(patchPath), SPES_FW_ROOT L"\\bt\\crbtfw%02x.tlv", Ctx->RomVer);
+        RtlStringCbPrintfW(nvmPath,   sizeof(nvmPath),   SPES_FW_ROOT L"\\bt\\crnv%02x.bin",   Ctx->RomVer);
     }
 
     st = QcaDownloadTlvFile(u, patchPath, TRUE, operCode, Ctx->IsWcn3950);

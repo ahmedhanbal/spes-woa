@@ -14,8 +14,10 @@
 #include "dot11wificxtypes.hpp"
 #include "TlvGeneratorParser.hpp"
 #include "wlanif.h"
+#include "../spes_cfg.h"
 
-#define SPES_WIFI_VERSION  "v0.27"
+#define SPES_WIFI_VERSION  "v0.28"
+#define WIFI_PARAMS        SPES_SVC_PARAMS(L"SpesWifi")
 #define SPES_WIFI_TAG      'iWzT'
 
 #define WLOG(...)           LogPrint (__VA_ARGS__)

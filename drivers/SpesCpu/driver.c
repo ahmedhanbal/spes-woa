@@ -16,7 +16,8 @@
  */
 #include "driver.h"
 
-#define SPES_CPU_VERSION   "v0.1"
+#define SPES_CPU_VERSION   "v0.2"
+#define CPU_PARAMS         SPES_SVC_PARAMS(L"SpesCpu")
 
 #define NUM_DOMAINS         2
 #define DOMAIN_SIZE         0x1000
@@ -80,24 +81,6 @@ static VOID Wr(CPU_DOMAIN *D, ULONG Off, ULONG Val)
 static ULONG VoteMhz(ULONG Vote)
 {
     return (Vote & 0x3FF) * XO_KHZ / 1000;
-}
-
-static BOOLEAN FileExists(PCWSTR Path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
 }
 
 /* ---- Tables ------------------------------------------------------------------ */
@@ -358,8 +341,8 @@ static NTSTATUS EvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousStat
     if (!ctx->HwReady) {
         return STATUS_SUCCESS;
     }
-    ctx->WantMax = FileExists(L"\\??\\C:\\spes\\cpu.max");
-    LogPrint("C:\\spes\\cpu.max %s\n", ctx->WantMax ? "present: max level" : "absent: read only");
+    ctx->WantMax = SpesRegGetDword(CPU_PARAMS, L"MaxFreq", 1) != 0;
+    LogPrint("MaxFreq=%u (%s)\n", ctx->WantMax ? 1 : 0, ctx->WantMax ? "max level" : "read only");
     if (ctx->WantMax) {
         ApplyMax(ctx);
     }

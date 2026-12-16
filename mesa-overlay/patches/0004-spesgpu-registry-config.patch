@@ -1,0 +1,111 @@
+diff --git a/src/gallium/frontends/d3d10umd/spes_wddm.cpp b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+index 3e08486..1585c6a 100644
+--- a/src/gallium/frontends/d3d10umd/spes_wddm.cpp
++++ b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+@@ -275,12 +275,42 @@ SpesWddmPresent(Device *pDevice, Resource *pSrc, Resource *pDst, void *pDXGICont
+    }
+ }
+ 
+-/* Debug log for processes without a console (DWM): if C:\ProgramData\spes\umd.log.enable exists,
+- * stderr (Mesa's fprintf) and DebugPrintf go to C:\ProgramData\spes\umd-<pid>.log; with
+- * umd.tgsi also every translated shader is dumped (the last one before a hang is the culprit). */
++/* Registry configuration under HKLM\SOFTWARE\Spes\Gpu (DWORD values):
++ *   UmdEnable   (default 1) - 0 disables the Adreno UMD unless SPESGPU_ENABLE is set
++ *   UmdDwmOnly  (default 1) - 1 limits Adreno UMD to dwm.exe unless SPESGPU_ENABLE is set
++ *   UmdNoFlip   (default 0) - 1 disables scanout flips
++ *   UmdLog      (default 0) - 1 logs stderr/DebugPrintf to C:\Windows\Logs\spes\umd-<pid>.log
++ *   UmdLogTgsi  (default 0) - 1 dumps translated TGSI shaders when UmdLog=1
++ */
+ extern "C" { bool spes_log_tgsi; }
+ static bool spes_log_on;
+ 
++static DWORD
++SpesRegGetDword(const char *valueName, DWORD defVal)
++{
++   typedef LONG (WINAPI *PFN_RegOpenKeyExA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
++   typedef LONG (WINAPI *PFN_RegQueryValueExA)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
++   typedef LONG (WINAPI *PFN_RegCloseKey)(HKEY);
++   HMODULE adv = GetModuleHandleA("advapi32.dll");
++   if (!adv)
++      adv = LoadLibraryA("advapi32.dll");
++   if (!adv)
++      return defVal;
++   PFN_RegOpenKeyExA pOpen = (PFN_RegOpenKeyExA)GetProcAddress(adv, "RegOpenKeyExA");
++   PFN_RegQueryValueExA pQuery = (PFN_RegQueryValueExA)GetProcAddress(adv, "RegQueryValueExA");
++   PFN_RegCloseKey pClose = (PFN_RegCloseKey)GetProcAddress(adv, "RegCloseKey");
++   if (!pOpen || !pQuery || !pClose)
++      return defVal;
++   HKEY hk = NULL;
++   DWORD out = defVal, type = 0, sz = sizeof(out);
++   if (pOpen(HKEY_LOCAL_MACHINE, "SOFTWARE\\Spes\\Gpu", 0, KEY_READ, &hk) == ERROR_SUCCESS) {
++      if (pQuery(hk, valueName, NULL, &type, (LPBYTE)&out, &sz) != ERROR_SUCCESS || type != REG_DWORD)
++         out = defVal;
++      pClose(hk);
++   }
++   return out;
++}
++
+ static void
+ SpesWddmLogInit(void)
+ {
+@@ -290,8 +320,7 @@ SpesWddmLogInit(void)
+    if (done)
+       return;
+    done = true;
+-   /* C:\ProgramData\spes\umd.env: NAME=VALUE lines (e.g. FD_MESA_DEBUG=sysmem) for processes
+-    * without an environment of ours, like DWM; read before the screen is created */
++   /* C:\ProgramData\spes\umd.env: optional NAME=VALUE overrides for shader debugging */
+    {
+       FILE *f = fopen("C:\\ProgramData\\spes\\umd.env", "r");
+       if (f) {
+@@ -306,13 +335,14 @@ SpesWddmLogInit(void)
+          fclose(f);
+       }
+    }
+-   if (GetFileAttributesA("C:\\ProgramData\\spes\\umd.log.enable") == INVALID_FILE_ATTRIBUTES)
++   if (SpesRegGetDword("UmdLog", 0) == 0)
+       return;
+-   snprintf(path, sizeof(path), "C:\\ProgramData\\spes\\umd-%lu.log", (unsigned long)GetCurrentProcessId());
++   CreateDirectoryA("C:\\Windows\\Logs\\spes", NULL);
++   snprintf(path, sizeof(path), "C:\\Windows\\Logs\\spes\\umd-%lu.log", (unsigned long)GetCurrentProcessId());
+    if (freopen(path, "a", stderr)) {
+       setvbuf(stderr, NULL, _IONBF, 0);
+       spes_log_on = true;
+-      spes_log_tgsi = GetFileAttributesA("C:\\ProgramData\\spes\\umd.tgsi") != INVALID_FILE_ATTRIBUTES;
++      spes_log_tgsi = SpesRegGetDword("UmdLogTgsi", 0) != 0;
+       fprintf(stderr, "==== spesgpu UMD log, pid %lu, FD_MESA_DEBUG=%s ====\n", (unsigned long)GetCurrentProcessId(),
+               getenv("FD_MESA_DEBUG") ? getenv("FD_MESA_DEBUG") : "");
+    }
+@@ -340,19 +370,16 @@ SpesWddmLogf(const char *fmt, ...)
+ bool
+ SpesWddmNoFlip(void)
+ {
+-   return GetFileAttributesA("C:\\spes\\umd.noflip") != INVALID_FILE_ATTRIBUTES;
++   return SpesRegGetDword("UmdNoFlip", 0) != 0;
+ }
+ 
+-/* opt-in while experimental: env SPESGPU_ENABLE or C:\spes\umd.enable (needed for DWM) */
+ bool
+ SpesWddmEnabled(void)
+ {
+    SpesWddmLogInit();
+-   bool on = GetEnvironmentVariableA("SPESGPU_ENABLE", NULL, 0) != 0 ||
+-             GetFileAttributesA("C:\\spes\\umd.enable") != INVALID_FILE_ATTRIBUTES;
+-   /* C:\spes\umd.dwmonly: only dwm.exe uses the Adreno UMD; other processes fail OpenAdapter and the D3D
+-    * runtime falls back (WARP) - safety switch while app processes crash/hang on our UMD */
+-   if (on && GetFileAttributesA("C:\\spes\\umd.dwmonly") != INVALID_FILE_ATTRIBUTES) {
++   bool envOn = GetEnvironmentVariableA("SPESGPU_ENABLE", NULL, 0) != 0;
++   bool on = envOn || (SpesRegGetDword("UmdEnable", 1) != 0);
++   if (on && !envOn && SpesRegGetDword("UmdDwmOnly", 1) != 0) {
+       char path[MAX_PATH];
+       DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+       const char *base = path;
+@@ -360,7 +387,7 @@ SpesWddmEnabled(void)
+          if (path[i] == '\\' || path[i] == '/')
+             base = path + i + 1;
+       if (_stricmp(base, "dwm.exe") != 0) {
+-         SpesWddmLogf("spes: umd.dwmonly - %s does not use the Adreno UMD\n", base);
++         SpesWddmLogf("spes: UmdDwmOnly - %s does not use the Adreno UMD\n", base);
+          on = false;
+       }
+    }

@@ -196,30 +196,8 @@ static VOID Sptprac(VOID)
     LogPrint("  sptprac: power on -> status %08x after %u us\n", Rd(g_Gmu, GMU_SPTPRAC_STATUS), i);
 }
 
-static BOOLEAN FileExists(PCWSTR Path)
-{
-    UNICODE_STRING nd;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        return FALSE;
-    }
-    RtlInitUnicodeString(&nd, Path);
-    InitializeObjectAttributes(&oa, &nd, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                FILE_SHARE_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                                NULL, 0))) {
-        ZwClose(h);
-        return TRUE;
-    }
-    return FALSE;
-}
-
-/* v0.43: C:\spes\gpu.mhz (one of the stock OPPs: 320 465 600 785 820 980 1025 1100 1260) -> gpu_cc_pll0
-   (Zonda, GPUCC + 0x0, sequence from the stock khaje kernel gpucc-khaje.c / clk-alpha-pll.c) at that rate and
-   gfx3d = PLL0 / 1. The GX corner is not voted (RPM), so high rates may hang: recovery = normal boot + edit file. */
+/* v0.43: registry GpuMhz (default 1025; stock OPPs: 320 465 600 785 820 980 1025 1100 1260; 0 = 300 MHz)
+   -> gpu_cc_pll0 (Zonda, GPUCC + 0x0, sequence from the stock khaje kernel gpucc-khaje.c / clk-alpha-pll.c). */
 #define ZP_MODE        0x00
 #define ZP_L           0x04
 #define ZP_ALPHA       0x08
@@ -233,33 +211,6 @@ static BOOLEAN FileExists(PCWSTR Path)
 #define ZP_RESET_N     (1u << 2)
 #define ZP_OUTCTRL     (1u << 0)
 #define ZP_LOCK        (1u << 31)
-
-static ULONG ReadMhzFile(VOID)
-{
-    UNICODE_STRING nd = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\gpu.mhz");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-    CHAR buf[16];
-    ULONG v = 0, i;
-
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        return 0;
-    }
-    InitializeObjectAttributes(&oa, &nd, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-                                 FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return 0;
-    }
-    RtlZeroMemory(buf, sizeof(buf));
-    if (NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &iosb, buf, sizeof(buf) - 1, NULL, NULL))) {
-        for (i = 0; i < sizeof(buf) && buf[i] >= '0' && buf[i] <= '9'; i++) {
-            v = v * 10 + (ULONG)(buf[i] - '0');
-        }
-    }
-    ZwClose(h);
-    return v;
-}
 
 /* f = 19.2 MHz * (L + alpha / 2^16), alpha signed (Zonda: L rounded up when alpha bit 15 is set) */
 static BOOLEAN ZondaLA(ULONG Mhz, ULONG *L, ULONG *A)
@@ -337,21 +288,18 @@ static BOOLEAN PowerUp(VOID)
         LogPrint("  GX GDSC: no PWR_ON\n");
         return FALSE;
     }
-    /* v0.42: C:\spes\gpu.600 -> core 600 MHz (GPLL0 / 1; stock OPP 600 MHz = SVS_L1 corner; we cannot vote the
-       RPM GX corner yet, so it runs on whatever the bootloader left - opt-in), else 300 MHz (GPLL0 / 2) */
     {
-        ULONG mhz = ReadMhzFile();
-        BOOLEAN fast = FileExists(L"\\??\\C:\\spes\\gpu.600");
+        ULONG mhz = SpesRegGetDword(TGPU_PARAMS, L"GpuMhz", 1025);
         if (mhz != 0 && GpuPllStart(mhz)) {
             if (!RcgSet(0x101c, 1, 1)) {                 /* parent 1 = GPU_CC_PLL0_OUT_MAIN */
                 return FALSE;
             }
-            LogPrint("  gfx3d: %u MHz from gpu_cc_pll0 (C:\\spes\\gpu.mhz)\n", mhz);
+            LogPrint("  gfx3d: %u MHz from gpu_cc_pll0\n", mhz);
         } else {
-            if (!RcgSet(0x101c, SRC_GPLL0, fast ? 1 : 2)) {
+            if (!RcgSet(0x101c, SRC_GPLL0, 2)) {
                 return FALSE;
             }
-            LogPrint("  gfx3d: %u MHz%s\n", fast ? 600 : 300, fast ? " (C:\\spes\\gpu.600)" : "");
+            LogPrint("  gfx3d: 300 MHz\n");
         }
     }
     Rmw(g_GpuCc, 0x1054, 0, (1u << 14) | (1u << 13));
@@ -433,8 +381,8 @@ static BOOLEAN ZapLoad(VOID)
     volatile UCHAR *dst;
     BOOLEAN ok = FALSE;
 
-    mdt = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a610_zap.mdt", &mdtSize);
-    seg = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a610_zap.b02", &segSize);
+    mdt = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a610_zap.mdt", &mdtSize);
+    seg = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a610_zap.b02", &segSize);
     if (mdt == NULL || seg == NULL || mdtSize < 52) {
         LogPrint("  zap files missing\n");
         goto out;
@@ -941,28 +889,14 @@ static VOID HwInitRegs(VOID)
     GpuWr(0x534, 0);                                     /* RBBM_NC_MODE_CNTL */
 }
 
-/* v0.24 experiment: 3D draws hang with RB/CCU busy; CCU's sysmem cache sits at the end of GMEM as
-   Mesa computes it from GMEM_SIZE. C:\spes\gpu.gmem = hex size to test a smaller khaje GMEM. */
 static VOID LoadGmemOverride(VOID)
 {
-    ULONG size = 0, v = 0, i;
-    PUCHAR f = ReadWholeFile(L"\\??\\C:\\spes\\gpu.gmem", &size);
+    ULONG v = 0;
 
-    if (f == NULL) {
-        return;
-    }
-    for (i = 0; i < size; i++) {
-        UCHAR c = f[i];
-        if (c >= '0' && c <= '9') v = v * 16 + (c - '0');
-        else if (c >= 'a' && c <= 'f') v = v * 16 + (c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') v = v * 16 + (c - 'A' + 10);
-        else if (c == 'x' || c == 'X') v = 0;
-    }
-    ExFreePoolWithTag(f, TGPU_POOL_TAG);
-    if (v >= 0x4000 && v <= 0x100000) {
+    if (SpesRegHasDword(TGPU_PARAMS, L"GmemSize", &v) && v >= 0x4000 && v <= 0x100000) {
         g_GmemSize = v;
+        LogPrint("  GMEM size override: %x\n", g_GmemSize);
     }
-    LogPrint("  GMEM size override: %x\n", g_GmemSize);
 }
 
 ULONG HwGmemSize(VOID)
@@ -975,7 +909,7 @@ static BOOLEAN CpStart(VOID)
     PUCHAR fw;
     ULONG fwSize = 0;
 
-    fw = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a630_sqe.fw", &fwSize);
+    fw = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a630_sqe.fw", &fwSize);
     /* v0.25: buffers survive HwRecover (fence readers may race with it), only the SQE copy is
        reallocated if the firmware file grew */
     if (fw != NULL && g_Sqe.Va != NULL && g_Sqe.Size < fwSize - 4) {

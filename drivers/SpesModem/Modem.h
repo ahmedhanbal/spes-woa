@@ -4,6 +4,13 @@
  */
 #pragma once
 #include "compat.h"
+#include "../spes_cfg.h"
+
+#ifdef SPES_WIFICX
+#define MODEM_PARAMS       SPES_SVC_PARAMS(L"SpesWifi")
+#else
+#define MODEM_PARAMS       SPES_SVC_PARAMS(L"SpesModem")
+#endif
 
 extern UINTN gSmemVa, gApcsVa, gGicdVa;
 #define SMEM_BASE          gSmemVa

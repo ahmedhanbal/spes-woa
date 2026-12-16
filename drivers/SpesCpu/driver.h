@@ -3,6 +3,7 @@
 #include <ntddk.h>
 #include <wdf.h>
 #include <ntstrsafe.h>
+#include "../spes_cfg.h"
 
 VOID LogOpen(VOID);
 VOID LogClose(VOID);

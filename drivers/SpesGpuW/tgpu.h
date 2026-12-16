@@ -18,9 +18,11 @@
 
 #include "msm_drm_k.h"
 #include "spesgpu_escape.h"
+#include "../spes_cfg.h"
 
-#define TGPU_VERSION        "v0.47.1"
+#define TGPU_VERSION        "v0.48"
 #define TGPU_POOL_TAG       'WupG'
+#define TGPU_PARAMS         SPES_SVC_PARAMS(L"SpesGpuW")
 
 /* ---- log.c ---- */
 VOID LogOpen(VOID);

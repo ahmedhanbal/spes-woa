@@ -24,6 +24,8 @@
  * file is absent (v0.1 then only logs the DSI registers). Log: C:\SpesBacklight.log.
  */
 #include "driver.h"
+#include "../spes_cfg.h"
+#define BL_PARAMS SPES_SVC_PARAMS(L"SpesBacklight")
 
 #define SPES_BL_VERSION    "v0.4"
 
@@ -88,38 +90,14 @@ static VOID Wr(PDEVICE_CONTEXT C, ULONG Off, ULONG Val)
     WRITE_REGISTER_ULONG((volatile ULONG *)(C->Dsi + Off), Val);
 }
 
-/* Brightness percent from C:\spes\brightness, -1 if absent or unreadable. */
 static LONG ReadPercent(VOID)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\brightness");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-    CHAR buf[16];
-    LONG v = -1;
-    ULONG i;
+    ULONG v = 0;
 
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, GENERIC_READ | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
+    if (!SpesRegHasDword(BL_PARAMS, L"Brightness", &v)) {
         return -1;
     }
-    RtlZeroMemory(buf, sizeof(buf));
-    if (NT_SUCCESS(ZwReadFile(h, NULL, NULL, NULL, &iosb, buf, sizeof(buf) - 1, NULL, NULL))) {
-        for (i = 0; i < iosb.Information; i++) {
-            if (buf[i] >= '0' && buf[i] <= '9') {
-                v = (v < 0 ? 0 : v * 10) + (buf[i] - '0');
-                if (v > 100) {
-                    v = 100;
-                }
-            } else if (v >= 0) {
-                break;
-            }
-        }
-    }
-    ZwClose(h);
-    return v;
+    return (LONG)(v > 100 ? 100 : v);
 }
 
 /* One DSI packet through the TPG DMA FIFO. Long (DT 0x39/0x29) or short (0x05/0x15/0x03/0x13/0x23).
@@ -221,7 +199,7 @@ static VOID SetPercent(PDEVICE_CONTEXT C, LONG Pct)
 /* C:\spes\dsicmd: "<DT> <bytes...>" in hex; sent once, then the file is deleted. */
 static VOID RawCommand(PDEVICE_CONTEXT C)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\dsicmd");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\ProgramData\\spes\\dsicmd");
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
     HANDLE h;
@@ -306,24 +284,10 @@ static NTSTATUS HwInit(PDEVICE_CONTEXT Ctx)
             Ctx->DmaPa = MmGetPhysicalAddress(Ctx->DmaVa);
         }
     }
-    /* v0.4: the DMA path is the default (it is the only one that reaches the panel); C:\spes\dsi.fifo forces the
-     * old TPG FIFO path for experiments. */
-    Ctx->UseDma = (Ctx->DmaVa != NULL);
-    {
-        UNICODE_STRING fn = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\dsi.fifo");
-        OBJECT_ATTRIBUTES oa;
-        IO_STATUS_BLOCK iosb;
-        HANDLE h;
-        InitializeObjectAttributes(&oa, &fn, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, 0, FILE_SHARE_READ,
-                                    FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0))) {
-            ZwClose(h);
-            Ctx->UseDma = FALSE;
-        }
-    }
+    Ctx->UseDma = (Ctx->DmaVa != NULL) && (SpesRegGetDword(BL_PARAMS, L"UseFifo", 0) == 0);
     LogPrint("DMA buffer %p pa %llx, smmu gfsr %08x, path %s\n", Ctx->DmaVa, Ctx->DmaPa.QuadPart,
              Ctx->Smmu ? READ_REGISTER_ULONG((volatile ULONG *)(Ctx->Smmu + SMMU_GFSR)) : 0,
-             Ctx->UseDma ? "DMA (default)" : "TPG FIFO (C:\\spes\\dsi.fifo)");
+             Ctx->UseDma ? "DMA (default)" : "TPG FIFO (UseFifo=1)");
     if (!(Rd(Ctx, DSI_CTRL) & CTRL_ENABLE)) {
         LogPrint("DSI0 not enabled: leaving the panel alone\n");
         return STATUS_DEVICE_NOT_READY;

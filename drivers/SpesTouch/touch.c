@@ -54,6 +54,10 @@
 #define EDGE_HOLD       (350 * 10000ULL)    /* resting on the edge = normal touch */
 #define TAP_SLOP        (25 * 4)
 #define TAP_TIME        (350 * 10000ULL)
+#define TAP_SYNC_TIME   (100 * 10000ULL)    /* 2nd finger must land within 100 ms of 1st (avoid 2-thumb typing) */
+#define TAP_MAX_DIST    (260 * 4)           /* max finger separation (260 px) for two-finger right-click */
+#define WATCHDOG_TIMEOUT (2500 * 10000ULL)  /* 2.5 s unchanged contact frame = frozen controller */
+#define TOUCH_PARAMS    SPES_SVC_PARAMS(L"SpesTouch")
 
 #define LE16(v) (UCHAR)((v) & 0xFF), (UCHAR)(((v) >> 8) & 0xFF)
 
@@ -284,55 +288,22 @@ NTSTATUS TouchHwInit(PDEVICE_CONTEXT Ctx)
                      v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
         }
     }
-    {
-        UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\touch.fast");
-        OBJECT_ATTRIBUTES oa;
-        IO_STATUS_BLOCK iosb;
-        HANDLE h;
-        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-            UCHAR w[2] = { 0x88, 12 }, back = 0;
-            NTSTATUS ws;
-            ZwClose(h);
-            ws = GeniI2cWrite(&Ctx->Bus, TS_I2C_ADDR, w, 2, TRUE);
-            GeniI2cReadReg(&Ctx->Bus, TS_I2C_ADDR, 0x88, &back, 1);
-            LogPrint("C:\\spes\\touch.fast: report rate reg 0x88 <- 12: %08x, reads back %02x (can freeze touches)\n", ws, back);
-        } else {
-            LogPrint("report rate: firmware default (C:\\spes\\touch.fast for 0x88 = 12)\n");
-        }
+    if (SpesRegGetDword(TOUCH_PARAMS, L"FastRate", 0) != 0) {
+        UCHAR w[2] = { 0x88, 12 }, back = 0;
+        NTSTATUS ws = GeniI2cWrite(&Ctx->Bus, TS_I2C_ADDR, w, 2, TRUE);
+        GeniI2cReadReg(&Ctx->Bus, TS_I2C_ADDR, 0x88, &back, 1);
+        LogPrint("FastRate=1: report rate reg 0x88 <- 12: %08x, reads back %02x\n", ws, back);
+    } else {
+        LogPrint("report rate: firmware default\n");
     }
 
-    {
-        UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\touch.mouse");
-        OBJECT_ATTRIBUTES oa;
-        IO_STATUS_BLOCK iosb;
-        HANDLE h;
-        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-            ZwClose(h);
-            Ctx->MouseMode = TRUE;
-        }
-        LogPrint("input mode: %s\n", Ctx->MouseMode ? "mouse (C:\\touch.mouse)" : "touch");
-    }
-    {
-        UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\gestures.off");
-        OBJECT_ATTRIBUTES oa;
-        IO_STATUS_BLOCK iosb;
-        HANDLE h;
-        InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-        Ctx->GesturesOn = TRUE;
-        if (NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                    FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-            ZwClose(h);
-            Ctx->GesturesOn = FALSE;
-        }
-        LogPrint("gestures: %s\n", Ctx->GesturesOn ? "on" : "off (C:\\spes\\gestures.off)");
-    }
+    Ctx->MouseMode = SpesRegGetDword(TOUCH_PARAMS, L"MouseMode", 0) != 0;
+    Ctx->GesturesOn = SpesRegGetDword(TOUCH_PARAMS, L"Gestures", 1) != 0;
+    Ctx->DebugLog = SpesRegGetDword(TOUCH_PARAMS, L"DebugLog", 0) != 0;
+    LogPrint("config: mode=%s gestures=%s debuglog=%s\n",
+             Ctx->MouseMode ? "mouse" : "touch",
+             Ctx->GesturesOn ? "on" : "off",
+             Ctx->DebugLog ? "on" : "off");
 
     Ctx->HwReady = TRUE;
     return STATUS_SUCCESS;
@@ -466,6 +437,10 @@ static VOID Gestures(PDEVICE_CONTEXT Ctx, TOUCH_REPORT *Rpt, USHORT Old, USHORT 
             continue;
         }
         if (!(g->TapIds & (1u << f->Id))) {
+            if (g->TapIds != 0 && Now - g->TapStart > TAP_SYNC_TIME) {
+                g->TapOk = FALSE;                       /* sequential taps (e.g. 2-thumb typing), not a 2-finger tap */
+                break;
+            }
             g->TapIds |= (USHORT)(1u << f->Id);
             g->TapX[f->Id] = f->X;
             g->TapY[f->Id] = f->Y;
@@ -478,15 +453,22 @@ static VOID Gestures(PDEVICE_CONTEXT Ctx, TOUCH_REPORT *Rpt, USHORT Old, USHORT 
     }
     if (g->TapOk && (Old & ~New) != 0) {                /* the first finger lifts */
         ULONG n = 0, sx = 0, sy = 0;
+        USHORT fx[2] = { 0, 0 }, fy[2] = { 0, 0 };
         for (i = 0; i < TS_MAX_CONTACTS; i++) {
             if (g->TapIds & (1u << i)) {
+                if (n < 2) {
+                    fx[n] = g->TapX[i];
+                    fy[n] = g->TapY[i];
+                }
                 n++;
                 sx += g->TapX[i];
                 sy += g->TapY[i];
             }
         }
         g->TapOk = FALSE;
-        if (n == 2 && Now - g->TapStart <= TAP_TIME) {
+        dx = fx[0] > fx[1] ? fx[0] - fx[1] : fx[1] - fx[0];
+        dy = fy[0] > fy[1] ? fy[0] - fy[1] : fy[1] - fy[0];
+        if (n == 2 && Now - g->TapStart <= TAP_TIME && dx <= TAP_MAX_DIST && dy <= TAP_MAX_DIST) {
             TOUCH_REPORT c = *Rpt;
             for (i = 0; i < c.Count; i++) {
                 c.Finger[i].Tip = FINGER_TIP;           /* still down, but not meant */
@@ -595,13 +577,13 @@ static VOID TouchProcess(PDEVICE_CONTEXT Ctx, const UCHAR *Buf, ULONGLONG ReadTi
         if (x > Ctx->MaxRawX || y > Ctx->MaxRawY) {
             Ctx->MaxRawX = max(Ctx->MaxRawX, x);
             Ctx->MaxRawY = max(Ctx->MaxRawY, y);
-            if (Ctx->RawLogged < 2000) {
+            if (Ctx->DebugLog && Ctx->RawLogged < 2000) {
                 Ctx->RawLogged++;
                 LogPrint("max raw x=%u y=%u\n", Ctx->MaxRawX, Ctx->MaxRawY);
             }
         }
-        /* log every touch-down / lift with raw bytes of that slot */
-        if ((!down || !(Ctx->ActiveMask & (1u << id))) && Ctx->RawLogged < 2000) {
+        /* log every touch-down / lift with raw bytes of that slot (DebugLog=1 only) */
+        if (Ctx->DebugLog && (!down || !(Ctx->ActiveMask & (1u << id))) && Ctx->RawLogged < 2000) {
             Ctx->RawLogged++;
             LogPrint("%s id=%u x=%u y=%u raw=%02x %02x %02x %02x %02x %02x td=%02x\n",
                      event == 1 ? "up  " : "down", id, x, y, p[0], p[1], p[2], p[3], p[4], p[5], Buf[2]);
@@ -683,7 +665,7 @@ static VOID TouchThread(PVOID Context)
         BOOLEAN irqLow = !TlmmGetInput(&Ctx->PinIrq);
 
         polls++;
-        if ((polls % 200) == 0 && !wasTouching) {
+        if (Ctx->DebugLog && (polls % 200) == 0 && !wasTouching) {
             LogImportFile();
         }
         /* Read on IRQ assertion, while fingers are down, and every ~100 ms as a fallback. */
@@ -693,10 +675,10 @@ static VOID TouchThread(PVOID Context)
         if (irqLow) {
             irqAtRead++;
         }
-        /* frozen controller: a contact frame unchanged for 500 ms -> release + reset (v0.15) */
-        if (wasTouching && KeQueryInterruptTime() - lastChange > 5000000ULL) {
+        /* frozen controller: a contact frame unchanged for 2.5 s -> release + reset */
+        if (wasTouching && KeQueryInterruptTime() - lastChange > WATCHDOG_TIMEOUT) {
             UCHAR none[FTS_TOUCH_DATA_LEN];
-            LogPrint("watchdog: contact frame unchanged for 500 ms - releasing, resetting the controller\n");
+            LogPrint("watchdog: contact frame unchanged for 2.5 s - releasing, resetting the controller\n");
             RtlFillMemory(none, sizeof(none), 0xFF);
             none[2] = 0;                                /* point count 0 = release everything */
             TouchProcess(Ctx, none, KeQueryInterruptTime());
@@ -726,11 +708,11 @@ static VOID TouchThread(PVOID Context)
             }
             reads++;
         }
-        /* rate stats once per second while touching (diagnostics for slow touch drags) */
+        /* rate stats once per second while touching (DebugLog=1 only) */
         {
             LONG64 now = (LONG64)KeQueryInterruptTime();
             if (now - statT0 >= 10000000LL) {
-                if (wasTouching && reads) {
+                if (Ctx->DebugLog && wasTouching && reads) {
                     LogPrint("rate: %u polls, %u reads/s, read avg %lld us max %lld us, same-frame %u, irq low %u, gap %lld..%lld us\n",
                              polls - statPolls, reads, rdSum / reads / 10, rdMax / 10, dups, irqAtRead,
                              gapMin == MAXLONG64 ? 0 : gapMin / 10, gapMax / 10);
@@ -759,7 +741,7 @@ static VOID TouchThread(PVOID Context)
             lastChange = KeQueryInterruptTime();
         }
         RtlCopyMemory(prev, buf, sizeof(buf));
-        {
+        if (Ctx->DebugLog) {
             static ULONGLONG dumpUntil;
             static ULONG dumpLines;
             ULONGLONG now = KeQueryInterruptTime();

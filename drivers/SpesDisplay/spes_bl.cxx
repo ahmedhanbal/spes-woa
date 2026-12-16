@@ -260,23 +260,7 @@ static BOOLEAN SearchKey(HANDLE Parent, PCWSTR Path, ULONG Depth)
     return found;
 }
 
-static BOOLEAN FileExists(PCWSTR Path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
+#include "../spes_cfg.h"
 
 BOOLEAN g_SpesGpuOwnsPanel;
 
@@ -284,7 +268,7 @@ VOID SpesCheckGpuOwner(VOID)
 {
     /* DSDT\<OEM>\<table>\<revision>, value 00000000 = the table */
     g_SpesGpuOwnsPanel = SearchKey(NULL, L"\\Registry\\Machine\\HARDWARE\\ACPI\\DSDT", 3) &&
-                          !FileExists(L"\\??\\C:\\spes\\td.keep");
+                          SpesRegGetDword(SPES_SVC_PARAMS(L"SpesDisplay"), L"KeepPanel", 0) == 0;
     LogPrint("GPU0 (SPSG0610) in the DSDT: %s\n", g_SpesGpuOwnsPanel ?
-             "yes -> SpesGpuW owns the panel, monitor reported disconnected" : "no (or td.keep)");
+             "yes -> SpesGpuW owns the panel, monitor reported disconnected" : "no (or KeepPanel=1)");
 }

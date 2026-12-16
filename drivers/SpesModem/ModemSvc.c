@@ -931,13 +931,7 @@ VOID SvcAnnounce(VOID)
     QrtrSend (QRTR_TYPE_NEW_SERVER, QRTR_PORT_CTRL, QrtrModemNode (), QRTR_PORT_CTRL, c, sizeof (c));
   }
   Out ("  announced pd-mapper 0x40, tftp 0x1000, rmtfs 0x0E\r\n");
-  {
-    EFI_FILE_PROTOCOL *f = NULL;
-    mIpaSvc = mRoot != NULL && !EFI_ERROR (mRoot->Open (mRoot, &f, L"\\ipa.on", EFI_FILE_MODE_READ, 0));
-    if (f != NULL) {
-      f->Close (f);
-    }
-  }
+  mIpaSvc = SpesRegGetDword (MODEM_PARAMS, L"IpaEnable", 0) != 0;
   if (mIpaSvc) {
     c[0] = QRTR_TYPE_NEW_SERVER;
     c[1] = 0x31;
@@ -945,7 +939,7 @@ VOID SvcAnnounce(VOID)
     c[3] = 1;
     c[4] = PORT_IPAS;
     QrtrSend (QRTR_TYPE_NEW_SERVER, QRTR_PORT_CTRL, QrtrModemNode (), QRTR_PORT_CTRL, c, sizeof (c));
-    Out ("  announced AP IPA QMI service 0x31:101 (C:\\spes\\fw\\ipa.on)\r\n");
+    Out ("  announced AP IPA QMI service 0x31:101 (IpaEnable=1)\r\n");
     if (mIpaModemPort != 0 && gIpaFwRunning && !mIpaInitSent) {
       IpaSendInitDriver ();                     /* the modem's IPA service came first */
     }

@@ -43,7 +43,8 @@
  */
 #include "driver.h"
 
-#define SPES_RPM_VERSION   "v0.9"
+#define SPES_RPM_VERSION   "v0.10"
+#define RPM_PARAMS         SPES_SVC_PARAMS(L"SpesRpm")
 
 #define MSG_RAM_PA          0x045F0000ULL
 #define MSG_RAM_SIZE        0x7000
@@ -127,42 +128,6 @@ static VOID SleepMs(ULONG Ms)
     LARGE_INTEGER t;
     t.QuadPart = -(LONGLONG)Ms * 10000;
     KeDelayExecutionThread(KernelMode, FALSE, &t);
-}
-
-static BOOLEAN FileExists(PCWSTR Path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, FILE_READ_ATTRIBUTES | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
-
-static BOOLEAN DeleteFile(PCWSTR Path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, DELETE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
 }
 
 /* ---- GLINK over the message RAM (word accesses only) ------------------------- */
@@ -439,7 +404,7 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
     if (ok) {
         PublishIpaClock(IPA_CLK_KHZ);
     }
-    if (ok && FileExists(L"\\??\\C:\\spes\\rpm.gpu")) {
+    if (ok && SpesRegGetDword(RPM_PARAMS, L"GpuTurbo", 1) != 0) {
         ULONG set;
         for (set = RPM_ACTIVE_SET; set <= RPM_SLEEP_SET; set++) {
             LogPrint("rpm: CX level %x (set %u): %s\n", CX_LEVEL_TURBO_L1, set,
@@ -450,7 +415,7 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
                      RpmWrite(Ctx, set, RPM_RES_MEM_CLK, 0, RPM_KEY_RATE, BIMC_KHZ) ? "OK" : "FAILED");
         }
     }
-    if (ok && FileExists(L"\\??\\C:\\spes\\rpm.l14")) {
+    if (ok && SpesRegGetDword(RPM_PARAMS, L"L14Enable", 1) != 0) {
         ULONG set;
         for (set = RPM_ACTIVE_SET; set <= RPM_SLEEP_SET; set++) {
             LogPrint("rpm: L14 %u uV (set %u): %s\n", L14_UV, set,
@@ -459,7 +424,7 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
                      RpmWrite(Ctx, set, RPM_RES_LDOA, 14, RPM_KEY_SWEN, 1) ? "OK" : "FAILED");
         }
     }
-    if (ok && FileExists(L"\\??\\C:\\spes\\rpm.lpi")) {
+    if (ok && SpesRegGetDword(RPM_PARAMS, L"LpiEnable", 0) != 0) {
         ULONG set;
         for (set = RPM_ACTIVE_SET; set <= RPM_SLEEP_SET; set++) {
             LogPrint("rpm: LPI MX level %x (set %u): %s\n", LPI_LEVEL, set,
@@ -468,9 +433,8 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
                      RpmWrite(Ctx, set, RPM_RES_RWLC, 0, RPM_KEY_LEVEL, LPI_LEVEL) ? "OK" : "FAILED");
         }
     }
-    if (ok && FileExists(L"\\??\\C:\\spes\\ipa.probe")) {
-        LogPrint("C:\\spes\\ipa.probe present (deleted: %u): reading IPA / GSI registers\n",
-                 DeleteFile(L"\\??\\C:\\spes\\ipa.probe"));
+    if (ok && SpesRegConsumeDword(RPM_PARAMS, L"IpaProbe")) {
+        LogPrint("IpaProbe=1 (consumed): reading IPA / GSI registers\n");
         IpaProbe();
     }
 }
@@ -627,11 +591,11 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESL
         if (Rd(ctx, ctx->Tx.Off) != 0 || Rd(ctx, ctx->Tx.Off + 4) != 0 ||
             Rd(ctx, ctx->Rx.Off) != 0 || Rd(ctx, ctx->Rx.Off + 4) != 0) {
             LogPrint("FIFOs used since boot (driver restarted?): no second handshake - it crashed the RPM\n");
-        } else if (FileExists(L"\\??\\C:\\spes\\rpm.on")) {
-            LogPrint("C:\\spes\\rpm.on present: linking\n");
+        } else if (SpesRegGetDword(RPM_PARAMS, L"Enable", 1) != 0) {
+            LogPrint("RPM enabled: linking\n");
             Link(ctx);
         } else {
-            LogPrint("C:\\spes\\rpm.on absent: read only\n");
+            LogPrint("RPM disabled (Enable=0): read only\n");
         }
     }
     return STATUS_SUCCESS;

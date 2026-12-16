@@ -10,7 +10,7 @@
 #include <wdf.h>
 #include "Audio.h"
 
-#define SPES_AUDIO_VERSION "v0.13 (spes: APR + QRTR + FastRPC)"
+#define SPES_AUDIO_VERSION "v0.14 (spes: APR + QRTR + FastRPC)"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;
@@ -23,25 +23,6 @@ static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL SpesEvtIoctl;
 static PKTHREAD g_Thread;
 static BOOLEAN  g_Started;
 
-/* Consume a one-shot file (C:\spes\audio.arm, C:\spes\amp.probe): TRUE if it existed. */
-static BOOLEAN ArmConsume(PCWSTR Path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, DELETE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN,
-                                 FILE_DELETE_ON_CLOSE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                                 NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
-
 static VOID AudioThread(PVOID Context)
 {
     EFI_STATUS s;
@@ -53,15 +34,15 @@ static VOID AudioThread(PVOID Context)
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
 
     AmpBusInit();
-    if (ArmConsume(L"\\??\\C:\\spes\\amp.probe")) {
+    if (SpesRegConsumeDword(AUDIO_PARAMS, L"AmpProbe")) {
         AmpProbe();
         LogSetLazy(FALSE);
     }
-    if (!ArmConsume(L"\\??\\C:\\spes\\audio.arm")) {
-        LogPrint("C:\\spes\\audio.arm missing: ADSP not started\r\n");
+    if (SpesRegGetDword(AUDIO_PARAMS, L"AutoBoot", 1) == 0) {
+        LogPrint("AutoBoot=0: ADSP not started\r\n");
         PsTerminateSystemThread(STATUS_SUCCESS);
     }
-    LogPrint("armed: booting the ADSP\r\n");
+    LogPrint("booting the ADSP\r\n");
     ExSetTimerResolution(10000, TRUE);                 /* 1 ms sleeps in the polling loop */
     s = AdspBoot();
     ModemOut("  AdspBoot: %r%a\r\n", s, gModemStop ? " (driver stop)" : "");

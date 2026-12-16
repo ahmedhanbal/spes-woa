@@ -4,7 +4,10 @@
 #include <wdf.h>
 #include <ntstrsafe.h>
 #include <bthxddi.h>
+#include "../spes_cfg.h"
 #include "hw.h"
+
+#define BT_PARAMS                SPES_SVC_PARAMS(L"SpesBt")
 
 #define SPESBT_POOL_TAG          'tBpS'
 #define BT_MAX_ACL_SIZE          1024

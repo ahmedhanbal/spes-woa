@@ -503,15 +503,10 @@ STATIC VOID GsiAllocModemChannels(EFI_FILE_PROTOCOL *Root)
   volatile UINT32 *g;
   UINT32 ch, t, st = 0, res, v;
 
-  /* v0.21: part of every ipa.on boot (v0.20 proved it; the wifi.boot guard covers a crash).
-     C:\spes\fw\gsi.off skips it for experiments. */
-  {
-    EFI_FILE_PROTOCOL *f = NULL;
-    if (!EFI_ERROR (Root->Open (Root, &f, L"\\gsi.off", EFI_FILE_MODE_READ, 0))) {
-      f->Close (f);
-      Out ("  ipa: C:\\spes\\fw\\gsi.off present: modem GSI channels not allocated\r\n");
-      return;
-    }
+  UNREFERENCED_PARAMETER (Root);
+  if (SpesRegGetDword (MODEM_PARAMS, L"GsiEnable", 1) == 0) {
+    Out ("  ipa: GsiEnable=0: modem GSI channels not allocated\r\n");
+    return;
   }
   GSTEP ("map %08x\r\n", GSI_EE0_PA);
   g = MapPhys (GSI_EE0_PA, SIZE_4KB, FALSE);
@@ -603,14 +598,12 @@ STATIC VOID IpaFwLoad(EFI_FILE_PROTOCOL *Root)
   UINT32 minAddr = MAX_UINT32, maxAddr = 0, hashIdx = MAX_UINT32, khz = 0;
   UINT64 metaPa = 0;
   CHAR16 name[32];
-  EFI_FILE_PROTOCOL *f = NULL;
   EFI_STATUS s;
 
-  if (EFI_ERROR (Root->Open (Root, &f, L"\\ipa.on", EFI_FILE_MODE_READ, 0))) {
-    Out ("  ipa: C:\\spes\\fw\\ipa.on absent, GSI firmware not loaded\r\n");
+  if (SpesRegGetDword (MODEM_PARAMS, L"IpaEnable", 0) == 0) {
+    Out ("  ipa: IpaEnable=0, GSI firmware not loaded\r\n");
     return;
   }
-  f->Close (f);
   SmmuIpaMap ();                               /* before anything in IPA/GSI can DMA */
   LogHardFlush ();
   for (t = 0; t < 150 && (khz = IpaClockKhz ()) == 0; t++) {

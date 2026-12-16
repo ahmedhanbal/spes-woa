@@ -15,7 +15,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBt v0.5 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport) ====\n");
+    LogPrint("==== SpesBt v0.6 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport, registry cfg) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesBtEvtDeviceAdd);
     config.EvtDriverUnload = SpesBtEvtDriverUnload;
@@ -95,11 +95,11 @@ NTSTATUS SpesBtEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLI
         return STATUS_SUCCESS;
     }
 
-    if (!BtFileExists(L"\\??\\C:\\spes\\bt.nopdo")) {
+    if (SpesRegGetDword(BT_PARAMS, L"CreatePdo", 1) != 0) {
         status = BthxCreateChildPdo(ctx);
         LogPrint("BthxCreateChildPdo: %08x\n", status);
     } else {
-        LogPrint("bt.nopdo present: skipping MS_BTHX_BTHMINI child PDO\n");
+        LogPrint("CreatePdo=0: skipping MS_BTHX_BTHMINI child PDO\n");
     }
 
     return STATUS_SUCCESS;

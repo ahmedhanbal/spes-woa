@@ -10,7 +10,7 @@ static BOOLEAN g_LogInit;
 
 VOID LogOpen(VOID)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\SpesBt.log");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(SPES_LOG_PATH(L"SpesBt.log"));
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
 
@@ -21,10 +21,11 @@ VOID LogOpen(VOID)
     if (g_LogFile != NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
     }
+    SpesEnsureLogDir();
     InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     if (!NT_SUCCESS(ZwCreateFile(&g_LogFile, FILE_APPEND_DATA | SYNCHRONIZE, &oa, &iosb, NULL,
                                  FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN_IF,
-                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_WRITE_THROUGH,
+                                 FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
                                  NULL, 0))) {
         g_LogFile = NULL;
     }

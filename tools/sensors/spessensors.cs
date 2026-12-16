@@ -1,8 +1,8 @@
 // Combined sensors helper for Redmi Note 11 (spes):
 //  - Auto-brightness via ADSP ambient_light (on-change) -> WMI WmiMonitorBrightnessMethods
-//  - Auto-rotation via ADSP accel (5 Hz, debounced gravity vector) -> ChangeDisplaySettingsEx
+//  - Auto-rotation via ADSP accel (5 Hz, debounced gravity vector) -> SetDisplayConfig
 // Runs as ONE process so it has exclusive access to SpesAudio's QRTR RX ring.
-// Toggle files: C:\spes\autobright.off, C:\spes\autorotate.off
+// Settings in HKCU\Software\Spes: AutoBrightness (DWORD, default 1), AutoRotate (DWORD, default 1).
 // Usage:
 //   spessensors.exe [log]
 //   spessensors.exe toggle-bright
@@ -17,6 +17,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 class SpesSensors {
@@ -27,8 +28,27 @@ class SpesSensors {
     const uint PORT_ALS    = 0x5310u;
     const uint PORT_ACCEL  = 0x5311u;
 
-    const string BRIGHT_OFF = @"C:\spes\autobright.off";
-    const string ROTATE_OFF = @"C:\spes\autorotate.off";
+    const string REG_SUBKEY = @"Software\Spes";
+    const string VAL_BRIGHT = "AutoBrightness";
+    const string VAL_ROTATE = "AutoRotate";
+
+    static bool GetSetting(string name, bool defVal) {
+        try {
+            using (var k = Registry.CurrentUser.OpenSubKey(REG_SUBKEY)) {
+                if (k != null) {
+                    object v = k.GetValue(name);
+                    if (v is int) return ((int)v) != 0;
+                }
+            }
+        } catch {}
+        return defVal;
+    }
+
+    static void SetSetting(string name, bool on) {
+        using (var k = Registry.CurrentUser.CreateSubKey(REG_SUBKEY)) {
+            k.SetValue(name, on ? 1 : 0, RegistryValueKind.DWord);
+        }
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tpl);
@@ -317,19 +337,16 @@ class SpesSensors {
             string a = args[i];
             if (a == "log" || a == "-v") gLog = true;
             else if (a == "toggle-bright") {
-                bool on;
-                if (File.Exists(BRIGHT_OFF)) { File.Delete(BRIGHT_OFF); on = true; }
-                else { File.WriteAllText(BRIGHT_OFF, "off\n"); on = false; }
+                bool on = !GetSetting(VAL_BRIGHT, true);
+                SetSetting(VAL_BRIGHT, on);
                 ShowToast(on ? "Auto-brightness: ON" : "Auto-brightness: OFF");
                 return 0;
             } else if (a == "toggle-rotate") {
-                bool on;
-                if (File.Exists(ROTATE_OFF)) { File.Delete(ROTATE_OFF); on = true; }
-                else { File.WriteAllText(ROTATE_OFF, "off\n"); on = false; }
+                bool on = !GetSetting(VAL_ROTATE, true);
+                SetSetting(VAL_ROTATE, on);
                 ShowToast(on ? "Auto-rotate: ON" : "Auto-rotate: OFF");
                 return 0;
             } else if (a == "rotate" && i + 1 < args.Length) {
-                gLog = true; gLogFile = @"C:\spes\rot.log";
                 int deg = int.Parse(args[i + 1]);
                 int dmdo = deg == 90 ? 1 : (deg == 180 ? 2 : (deg == 270 ? 3 : 0));
                 int rc = SetOrientation(dmdo);
@@ -374,7 +391,7 @@ class SpesSensors {
             SendQrtr(h, PORT_ALS, dn, dp, WrapQmi(txn++, BuildClientReq(alsId[0], alsId[1], 514, null)));
         }
         bool accelActive = false;
-        if (accelId != null && !File.Exists(ROTATE_OFF)) {
+        if (accelId != null && GetSetting(VAL_ROTATE, true)) {
             Log("Subscribing accel 5 Hz {0:x16}:{1:x16}", accelId[0], accelId[1]);
             var cfg = new List<byte>(); PutTag(cfg, 1, 5); cfg.AddRange(BitConverter.GetBytes(5.0f));
             SendQrtr(h, PORT_ACCEL, dn, dp, WrapQmi(txn++, BuildClientReq(accelId[0], accelId[1], 513, cfg.ToArray())));
@@ -404,7 +421,7 @@ class SpesSensors {
                                     double alpha = (lux > emaLux) ? 0.35 : 0.20;
                                     emaLux = emaLux * (1.0 - alpha) + lux * alpha;
                                 }
-                                if (!File.Exists(BRIGHT_OFF)) {
+                                if (GetSetting(VAL_BRIGHT, true)) {
                                     int actual = GetBrightness();
                                     if (actual >= 0 && Math.Abs(actual - lastSet) >= 3) {
                                         userBias = Math.Max(-40, Math.Min(40, actual - LuxToPct(emaLux)));
@@ -420,7 +437,7 @@ class SpesSensors {
                             }
                         } else if (dst == PORT_ACCEL && ev.Item1 == 1025) {
                             int st; var f = ParseStdSensorFloats(ev.Item2, out st);
-                            if (f.Length >= 3 && st >= 1 && !File.Exists(ROTATE_OFF)) {
+                            if (f.Length >= 3 && st >= 1 && GetSetting(VAL_ROTATE, true)) {
                                 float ax = f[0], ay = f[1], az = f[2];
                                 // Ignore when phone is nearly flat on a desk (|az| > 7.5 m/s^2)
                                 if (Math.Abs(az) < 7.5f) {
@@ -451,7 +468,7 @@ class SpesSensors {
             // Enable/disable accel stream cleanly when user toggles Auto Rotate
             if (accelId != null && (now - lastFlagCheck) >= 500) {
                 lastFlagCheck = now;
-                bool wantAccel = !File.Exists(ROTATE_OFF);
+                bool wantAccel = GetSetting(VAL_ROTATE, true);
                 if (wantAccel != accelActive) {
                     if (wantAccel) {
                         var cfg = new List<byte>(); PutTag(cfg, 1, 5); cfg.AddRange(BitConverter.GetBytes(5.0f));
@@ -464,7 +481,7 @@ class SpesSensors {
                     Log("accel stream -> {0}", accelActive ? "ON" : "OFF");
                 }
             }
-            if (!File.Exists(BRIGHT_OFF) && curPct != targetPct && (now - lastStepTick) >= 50) {
+            if (GetSetting(VAL_BRIGHT, true) && curPct != targetPct && (now - lastStepTick) >= 50) {
                 int diff = targetPct - curPct;
                 int step = Math.Abs(diff) > 10 ? 3 : (Math.Abs(diff) > 3 ? 2 : 1);
                 curPct += (diff > 0) ? step : -step;

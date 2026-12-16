@@ -15,64 +15,29 @@ static EVT_WDF_DRIVER_UNLOAD EvtDriverUnload;
 static EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
 static EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 
-/* TRUE if Path exists (and Delete: it is deleted). */
-static BOOLEAN FileProbe(PCWSTR Path, BOOLEAN Delete)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, (Delete ? DELETE : FILE_READ_ATTRIBUTES) | SYNCHRONIZE, &oa, &iosb, NULL,
-                                 FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN,
-                                 (Delete ? FILE_DELETE_ON_CLOSE : 0) | FILE_SYNCHRONOUS_IO_NONALERT |
-                                 FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
+static BOOLEAN g_GuardEnabled;
 
 /*
- * Boot guard: a Net driver loads on every boot, so a crash in its setup would repeat forever.
- * DeviceAdd creates C:\spes\wifi.boot and refuses to start if it already exists (the previous
- * start never got 20 s in); a passive timer deletes it after 20 s of normal running.
- * install-wifi.cmd deletes it before every install.
+ * Optional boot guard (registry BootGuard=1, default 0): sets GuardActive=1 at DeviceAdd
+ * and clears it after 20 s or on ReleaseHardware so a crashing experimental build does not loop.
  */
 static BOOLEAN GuardEnter(VOID)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\wifi.boot");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-    NTSTATUS s;
-
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    s = ZwCreateFile(&h, GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_CREATE,
-                     FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE, NULL, 0);
-    if (s == STATUS_OBJECT_NAME_COLLISION) {
+    g_GuardEnabled = SpesRegGetDword(WIFI_PARAMS, L"BootGuard", 0) != 0;
+    if (!g_GuardEnabled) {
+        return TRUE;
+    }
+    if (SpesRegGetDword(WIFI_PARAMS, L"GuardActive", 0) != 0) {
         return FALSE;
     }
-    if (NT_SUCCESS(s)) {
-        ZwClose(h);
-    }
-    return TRUE;                                       /* no C:\spes yet etc.: do not block */
+    SpesRegSetDword(WIFI_PARAMS, L"GuardActive", 1);
+    return TRUE;
 }
 
 static VOID GuardLeave(VOID)
 {
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\??\\C:\\spes\\wifi.boot");
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (NT_SUCCESS(ZwCreateFile(&h, DELETE | SYNCHRONIZE, &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL, 0, FILE_OPEN,
-                                FILE_DELETE_ON_CLOSE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
-                                NULL, 0))) {
-        ZwClose(h);
+    if (g_GuardEnabled) {
+        SpesRegDeleteValue(WIFI_PARAMS, L"GuardActive");
     }
 }
 
@@ -80,7 +45,7 @@ static VOID EvtGuardTimer(WDFTIMER Timer)
 {
     UNREFERENCED_PARAMETER(Timer);
     GuardLeave();
-    WLOG("boot guard: 20 s up, C:\\spes\\wifi.boot removed\r\n");
+    WLOG("boot guard: 20 s up, GuardActive cleared\r\n");
 }
 
 static VOID GuardTimerStart(WDFDEVICE Device)
@@ -89,6 +54,9 @@ static VOID GuardTimerStart(WDFDEVICE Device)
     WDF_OBJECT_ATTRIBUTES attrs;
     WDFTIMER timer;
 
+    if (!g_GuardEnabled) {
+        return;
+    }
     WDF_TIMER_CONFIG_INIT(&config, EvtGuardTimer);
     config.AutomaticSerialization = FALSE;
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
@@ -106,11 +74,8 @@ static VOID ModemThread(PVOID Context)
     UNREFERENCED_PARAMETER(Context);
     KeSetSystemAffinityThreadEx((KAFFINITY)1);         /* TZ resumes + polling stay on one core */
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
-    /* Wi-Fi needs the modem on every boot: boot it unless C:\spes\modem.off exists. A crash here is
-       caught by the boot guard (C:\spes\wifi.boot). modem.arm (SpesModem's one-shot) is consumed too. */
-    FileProbe(L"\\??\\C:\\spes\\modem.arm", TRUE);
-    if (FileProbe(L"\\??\\C:\\spes\\modem.off", FALSE)) {
-        WLOG("C:\\spes\\modem.off exists: modem not started\r\n");
+    if (SpesRegGetDword(WIFI_PARAMS, L"ModemEnable", 1) == 0) {
+        WLOG("ModemEnable=0: modem not started\r\n");
         PsTerminateSystemThread(STATUS_SUCCESS);
     }
     WLOG("booting the modem\r\n");
@@ -157,7 +122,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 
     UNREFERENCED_PARAMETER(Driver);
     if (!GuardEnter()) {
-        WLOG("boot guard: C:\\spes\\wifi.boot exists, the last start did not survive 20 s -> not starting\r\n");
+        WLOG("boot guard: BootGuard=1 and GuardActive=1 -> not starting\r\n");
         return STATUS_UNSUCCESSFUL;
     }
     status = NetDeviceInitConfig(DeviceInit);          /* data path: NetAdapterCx */
@@ -238,6 +203,7 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 
     UNREFERENCED_PARAMETER(Translated);
     WLOG("ReleaseHardware\r\n");
+    GuardLeave();
     if (dev->ModemThread != NULL) {
         gModemStop = TRUE;
         KeWaitForSingleObject(dev->ModemThread, Executive, KernelMode, FALSE, NULL);

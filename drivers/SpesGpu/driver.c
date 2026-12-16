@@ -29,8 +29,9 @@
  * (a read with them off hangs the bus). The SMMU (0x59a0000) is not touched yet. Log: C:\SpesGpu.log.
  */
 #include "driver.h"
+#include "../spes_cfg.h"
 
-#define SPES_GPU_VERSION   "v0.6"
+#define SPES_GPU_VERSION   "v0.7"
 
 #define GCC_BASE            0x01400000ULL
 #define GCC_SIZE            0x80000
@@ -310,25 +311,6 @@ static VOID FirstGpuReads(VOID)
     MmUnmapIoSpace((PVOID)gpu, GPU_SIZE);
 }
 
-static BOOLEAN FileProbe(PCWSTR Path, BOOLEAN Delete)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES oa;
-    IO_STATUS_BLOCK iosb;
-    HANDLE h;
-
-    RtlInitUnicodeString(&name, Path);
-    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-    if (!NT_SUCCESS(ZwCreateFile(&h, (Delete ? DELETE : FILE_READ_ATTRIBUTES) | SYNCHRONIZE, &oa, &iosb, NULL,
-                                 FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 FILE_OPEN, (Delete ? FILE_DELETE_ON_CLOSE : 0) | FILE_SYNCHRONOUS_IO_NONALERT |
-                                 FILE_NON_DIRECTORY_FILE, NULL, 0))) {
-        return FALSE;
-    }
-    ZwClose(h);
-    return TRUE;
-}
-
 /* ---- TZ calls (same as SpesModem ModemPas.c, incl. the INTERRUPTED resume loop) ---- */
 
 static ULONG_PTR Scm(ULONG Fn, ULONG_PTR ArgInfo, ULONG_PTR A, ULONG_PTR B, ULONG_PTR C, ULONG_PTR *Res1)
@@ -401,7 +383,7 @@ static VOID ZapLoad(VOID)
     volatile UCHAR *dst;
 
     LogPrint("--- zap shader (PAS %u)\n", GPU_PAS_ID);
-    mdt = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a610_zap.mdt", &mdtSize);
+    mdt = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a610_zap.mdt", &mdtSize);
     if (mdt == NULL || mdtSize < 52) {
         LogPrint("  a610_zap.mdt missing\n");
         goto out;
@@ -427,7 +409,7 @@ static VOID ZapLoad(VOID)
         LogPrint("  unexpected layout (load %u, %x..%x)\n", loadIdx, minAddr, maxAddr);
         goto out;
     }
-    seg = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a610_zap.b02", &segSize);
+    seg = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a610_zap.b02", &segSize);
     if (seg == NULL) {
         LogPrint("  a610_zap.b02 missing\n");
         goto out;
@@ -697,7 +679,7 @@ static VOID CpStart(VOID)
     LogPrint("--- CP start\n");
     pa.QuadPart = (LONGLONG)GPU_BASE;
     g_Gpu = (volatile UCHAR *)MmMapIoSpaceEx(pa, GPU_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
-    fw = ReadWholeFile(L"\\??\\C:\\spes\\fw\\gpu\\a630_sqe.fw", &fwSize);
+    fw = ReadWholeFile(SPES_FW_ROOT L"\\gpu\\a630_sqe.fw", &fwSize);
     if (g_Gpu == NULL || fw == NULL || fwSize <= 4) {
         LogPrint("  map/firmware failed (gpu %p sqe %p %u)\n", g_Gpu, fw, fwSize);
         goto out;
@@ -798,11 +780,11 @@ static VOID HwStart(VOID)
         return;
     }
     DumpClocks("as found");
-    if (!FileProbe(L"\\??\\C:\\spes\\gpu.on", TRUE)) {
-        LogPrint("C:\\spes\\gpu.on absent: read only\n");
+    if (!SpesRegConsumeDword(SPES_SVC_PARAMS(L"SpesGpu"), L"EnableOnce")) {
+        LogPrint("EnableOnce=0: read only\n");
         return;
     }
-    LogPrint("C:\\spes\\gpu.on found (deleted, one shot): powering the GPU up\n");
+    LogPrint("EnableOnce=1 (consumed): powering the GPU up\n");
     g_Powered = TRUE;
     if (PowerUp()) {
         DumpClocks("powered");
