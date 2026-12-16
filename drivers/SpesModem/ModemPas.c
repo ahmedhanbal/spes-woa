@@ -336,11 +336,12 @@ VOID Smp2pIpaPoll(VOID)
   Out ("  t=%u.%03u smp2p: modem ipa entry %08x%a%a\r\n", (UINT32)(ModemMs () / 1000), (UINT32)(ModemMs () % 1000),
        v, (v & IPA_IN_QUERY) ? " POWER-QUERY" : "", (v & IPA_IN_SETUP) ? " GSI-SETUP-READY" : "");
   if ((v & IPA_IN_QUERY) && !(mIpaLast != 0xFFFFFFFF && (mIpaLast & IPA_IN_QUERY))) {
-    *mIpaOut = IPA_OUT_VALID;                   /* power off, answer valid */
+    *mIpaOut = gIpaReady ? (IPA_OUT_VALID | IPA_OUT_ENABLED) : IPA_OUT_VALID;
     MemoryFence ();
     Smp2pKick ();
     mIpaAnswers++;
-    Out ("  smp2p: answered IPA power query: valid, AP IPA power off (%u)\r\n", (UINT32)mIpaAnswers);
+    Out ("  smp2p: answered IPA power query: valid, AP IPA power %a (%u)\r\n",
+         gIpaReady ? "ON" : "off", (UINT32)mIpaAnswers);
   }
   mIpaLast = v;
 }
@@ -468,104 +469,6 @@ STATIC VOID IpaCanaries(VOID)
        (UINT32)ARRAY_SIZE (two), sram[0x290 / 4 - 1]);
   LogHardFlush ();
   UnmapPhys (sram, 0x2000);
-}
-
-/*
- * Linux gsi_setup() for IPA v4.2: zero ERROR_LOG, then gsi_channel_setup() allocates the modem's
- * channels on its behalf ("hardware quirk on IPA v4.2"): GENERIC_CMD ALLOCATE_CHANNEL with EE 1
- * for every modem endpoint channel of data/ipa_data-v4.2.c (0..3). Without it the modem asserts
- * after INIT_DRIVER: "ipa_hal.c: Failed to initialize GSI channel: CHID 1" (SpesWifi v0.14).
- * Completion = global IRQ GP_INT1 (polled here), result = SCRATCH_0 GENERIC_EE_RESULT (bits 7:5).
- * Registers: reg/gsi_reg-v4.0.c, EE 0 page at gsi + 0x1f000 = 0x5823000.
- */
-#define GSI_EE0_PA            0x05823000u
-#define GSI_GENERIC_CMD       0x018
-#define GSI_GLOB_IRQ_STTS     0x100
-#define GSI_GLOB_IRQ_EN       0x108
-#define GSI_GLOB_IRQ_CLR      0x110
-#define GSI_ERROR_LOG         0x200
-#define GSI_SCRATCH_0         0x400
-#define GSI_ERROR_INT         (1u << 0)
-#define GSI_GP_INT1           (1u << 1)
-#define GSI_ALLOCATE_CHANNEL  2
-#define GSI_EE_MODEM          1
-
-/*
- * v0.15: the SpesWifi modem thread (pinned to core 0) never came back from this function - no
- * line after the canaries, Wi-Fi dead, the next GPU boot hung. v0.16..v0.20 used a one-shot
- * flag and a log line before every register access; the cause was the GSI interrupt mode (MSI)
- * - see gsi_irq_setup below. v0.21: runs on every ipa.on boot (C:\spes\fw\gsi.off skips it).
- */
-#define GSTEP(...)  Out ("  ipa: gsi step " __VA_ARGS__)
-
-STATIC VOID GsiAllocModemChannels(EFI_FILE_PROTOCOL *Root)
-{
-  volatile UINT32 *g;
-  UINT32 ch, t, st = 0, res, v;
-
-  UNREFERENCED_PARAMETER (Root);
-  if (SpesRegGetDword (MODEM_PARAMS, L"GsiEnable", 1) == 0) {
-    Out ("  ipa: GsiEnable=0: modem GSI channels not allocated\r\n");
-    return;
-  }
-  GSTEP ("map %08x\r\n", GSI_EE0_PA);
-  g = MapPhys (GSI_EE0_PA, SIZE_4KB, FALSE);
-  if (g == NULL) {
-    return;
-  }
-  GSTEP ("read STATUS %08x\r\n", g[0]);
-  GSTEP ("read ERROR_LOG %08x\r\n", g[GSI_ERROR_LOG / 4]);
-  GSTEP ("read GLOB_IRQ_EN %08x STTS %08x SCRATCH_0 %08x\r\n", g[GSI_GLOB_IRQ_EN / 4], g[GSI_GLOB_IRQ_STTS / 4],
-         g[GSI_SCRATCH_0 / 4]);
-  /*
-   * v0.20: Linux gsi_irq_setup() before any command - CNTXT_INTSET = 1 (IRQ, not MSI: in MSI mode
-   * the completion is a memory write to an unprogrammed address), every interrupt mask 0.
-   * v0.17..v0.19 skipped it and the SoC reset on the first GENERIC_CMD (v0.19 with grey screen
-   * garbage = a stray write).
-   */
-  GSTEP ("read INTSET %08x TYPE_IRQ_MSK %08x\r\n", g[0x180 / 4], g[0x088 / 4]);
-  g[0x180 / 4] = 1;                             /* CNTXT_INTSET: IRQ */
-  g[0x088 / 4] = 0;                             /* CNTXT_TYPE_IRQ_MSK */
-  g[0x098 / 4] = 0;                             /* CNTXT_SRC_CH_IRQ_MSK */
-  g[0x09C / 4] = 0;                             /* CNTXT_SRC_EV_CH_IRQ_MSK */
-  g[GSI_GLOB_IRQ_EN / 4] = 0;
-  g[0x0B8 / 4] = 0;                             /* CNTXT_SRC_IEOB_IRQ_MSK */
-  g[0x120 / 4] = 0;                             /* CNTXT_GSI_IRQ_EN */
-  {
-    volatile UINT32 *ie = MapPhys (0x05804000u + 0xC000u, SIZE_4KB, FALSE);   /* inter-EE, EE 0 */
-    if (ie != NULL) {
-      ie[0x20 / 4] = 0;                         /* INTER_EE_SRC_CH_IRQ_MSK */
-      ie[0x24 / 4] = 0;                         /* INTER_EE_SRC_EV_CH_IRQ_MSK */
-      UnmapPhys ((VOID *)ie, SIZE_4KB);
-    }
-  }
-  MemoryFence ();
-  GSTEP ("irq setup done: INTSET %08x TYPE_IRQ_MSK %08x\r\n", g[0x180 / 4], g[0x088 / 4]);
-  g[0x088 / 4] = 1u << 2;                       /* TYPE_IRQ_MSK: GLOB_EE only (gsi_irq_enable) */
-  GSTEP ("write ERROR_LOG 0\r\n");
-  g[GSI_ERROR_LOG / 4] = 0;
-  for (ch = 0; ch < 4; ch++) {
-    GSTEP ("ch %u: clear + enable GP_INT1\r\n", ch);
-    g[GSI_GLOB_IRQ_CLR / 4] = GSI_GP_INT1;
-    g[GSI_GLOB_IRQ_EN / 4]  = GSI_ERROR_INT | GSI_GP_INT1;
-    GSTEP ("ch %u: scratch_0 rmw\r\n", ch);
-    v = g[GSI_SCRATCH_0 / 4];
-    g[GSI_SCRATCH_0 / 4] = v & ~(7u << 5);
-    MemoryFence ();
-    GSTEP ("ch %u: GENERIC_CMD %08x\r\n", ch, GSI_ALLOCATE_CHANNEL | (ch << 5) | (GSI_EE_MODEM << 10));
-    g[GSI_GENERIC_CMD / 4] = GSI_ALLOCATE_CHANNEL | (ch << 5) | (GSI_EE_MODEM << 10);
-    for (t = 0; t < 500 && ((st = g[GSI_GLOB_IRQ_STTS / 4]) & GSI_GP_INT1) == 0; t++) {
-      KeStallExecutionProcessor (100);
-    }
-    res = (g[GSI_SCRATCH_0 / 4] >> 5) & 7;
-    g[GSI_GLOB_IRQ_CLR / 4] = GSI_GP_INT1;
-    g[GSI_GLOB_IRQ_EN / 4]  = GSI_ERROR_INT;
-    Out ("  ipa: GSI allocate modem channel %u: %a after %u x 100 us, result %u%a (glob stts %08x, error log %08x)\r\n", ch,
-         (st & GSI_GP_INT1) ? "done" : "TIMEOUT", t, res,
-         res == 1 ? " SUCCESS" : res == 2 ? " (already: incorrect state)" : res == 7 ? " NO RESOURCES" : "",
-         st, g[GSI_ERROR_LOG / 4]);
-  }
-  UnmapPhys ((VOID *)g, SIZE_4KB);
 }
 
 STATIC UINT32 IpaClockKhz(VOID)
@@ -713,7 +616,7 @@ STATIC VOID IpaFwLoad(EFI_FILE_PROTOCOL *Root)
     }
     if (gIpaFwRunning) {
       IpaCanaries ();
-      GsiAllocModemChannels (Root);
+      IpaSetup ();
     }
   }
 Out:

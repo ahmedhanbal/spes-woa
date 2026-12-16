@@ -61,14 +61,21 @@ EFI_FILE_PROTOCOL *SvcRoot(VOID);
 #define PORT_WLFWC         0x4004             /* our QMI client port towards WLFW */
 #define PORT_WWAN_BASE     0x4010             /* our QMI client ports towards DMS / NAS / UIM (wwan.c) */
 
-/* SIM / mobile network, stage 1 (wwan.c): QMI DMS/UIM/NAS clients, log only */
+/* SIM / mobile network (wwan.c) + IPA v4.2 / GSI data plane (ipa.c) */
 VOID           WwanArrive(UINT32 Svc, UINT32 Node, UINT32 Port);
 BOOLEAN        WwanRx(UINT32 DstPort, CONST UINT8 *Data, UINT32 Len);
 VOID           WwanPoll(VOID);
 VOID           WwanSummary(VOID);
+VOID           WwanIp4Rx(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len);
 VOID           Smp2pIpaPoll(VOID);
 VOID           IpaSvcArrive(UINT32 Svc, UINT32 Inst, UINT32 Node, UINT32 Port);  /* ModemSvc.c */
-extern BOOLEAN gIpaFwRunning;                   /* ModemPas.c: GSI firmware enabled this boot */              /* ModemPas.c: answer the modem's IPA power query */
+BOOLEAN        IpaSetup(VOID);                                                   /* ipa.c */
+BOOLEAN        IpaModemStart(UINT32 UlAgg, UINT32 DlAgg);                        /* ipa.c */
+BOOLEAN        IpaTxIp4(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len);              /* ipa.c */
+BOOLEAN        IpaPoll(VOID);                                                    /* ipa.c */
+VOID           IpaSummary(VOID);                                                 /* ipa.c */
+extern BOOLEAN gIpaFwRunning;                   /* ModemPas.c: GSI firmware enabled this boot */
+extern BOOLEAN gIpaReady;                       /* ipa.c: AP IPA/GSI setup complete */
 
 /* ---- Windows only (port.c / ModemPas.c / driver.c) ---- */
 EFI_STATUS     ModemPasTest(VOID);

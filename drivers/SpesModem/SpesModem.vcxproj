@@ -68,6 +68,7 @@
     <ClCompile Include="htc.c" />
     <ClCompile Include="htt.c" />
     <ClCompile Include="Glink.c" />
+    <ClCompile Include="ipa.c" />
     <ClCompile Include="log.c" />
     <ClCompile Include="ModemPas.c" />
     <ClCompile Include="ModemSvc.c" />

@@ -165,11 +165,26 @@ STATIC VOID Str(CONST UINT8 *V, UINT16 L, CHAR8 *Out, UINTN Max)
 #define QMAP_MUX_ID            1
 #define WDS_START_NETWORK      0x0020
 #define WDS_GET_CURRENT_SET    0x002D
-#define T2_APN                 "internet.tele2.ru"
+#define DEFAULT_APN            "ufone.pinternet"
 
 STATIC INT8    mDataOn = -1;
 STATIC BOOLEAN mStartSent, mSettingsSent, mFormatSent, mBound, mSeqStarted;
 STATIC UINT32  mPdh;
+STATIC CHAR8   mApn[64];
+STATIC UINT32  mLocalIp4, mMaskIp4, mGwIp4, mDns1Ip4, mDns2Ip4, mMtu;
+STATIC UINT16  mPingSent, mPingReplies, mOtherIp4Rx;
+STATIC UINTN   mLastPingMs, mPingTxMs[8];
+
+STATIC CONST CHAR8 *GetApn(VOID)
+{
+  if (mApn[0] == 0) {
+    if (!SpesRegGetAscii (MODEM_PARAMS, L"Apn", mApn, sizeof (mApn))) {
+      AsciiStrnCpyS (mApn, sizeof (mApn), DEFAULT_APN, sizeof (mApn) - 1);
+    }
+    Out ("  wwan: APN \"%a\"\r\n", mApn);
+  }
+  return mApn;
+}
 
 STATIC BOOLEAN DataOn(VOID)
 {
@@ -186,17 +201,13 @@ STATIC UINT16 PutU32(UINT8 *T, UINT16 N, UINT8 Type, UINT32 V)
   return (UINT16)(N + 7);
 }
 
-/*
- * v0.23: SET_DATA_FORMAT (raw-IP + QMAP 5 + DL 32/16K + EMBEDDED/1) -> error 70. Try variants in
- * one boot until one is accepted (Android netmgr_config.xml: msmsteppe QMAPv4 = 8, DL 10 / 8192;
- * gen4 QMAPv4, DL 31 / 16384, UL 32 / 16384).
- */
+/* Try QMAP first (4-byte QMAP header, no checksum trailer), then QMAPv4, then raw-IP. */
 typedef struct { UINT32 Agg, DlPkt, DlSize; CONST CHAR8 *Name; } DATA_FMT;
 STATIC CONST DATA_FMT mFmt[] = {
-  { 0, 0,  0,     "raw-IP only" },
+  { 5, 10, 8192,  "QMAP DL 10/8192" },
   { 8, 10, 8192,  "QMAPv4 DL 10/8192 (Android msmsteppe)" },
+  { 0, 0,  0,     "raw-IP only" },
   { 9, 10, 8192,  "QMAPv5 DL 10/8192" },
-  { 5, 32, 32768, "QMAP DL 32/32768" },
   { 8, 31, 16384, "QMAPv4 DL 31/16384 (Android gen4)" },
 };
 STATIC UINTN mFmtTry;
@@ -221,13 +232,6 @@ STATIC VOID SetDataFormat(VOID)
   Send (CL_WDA, WDA_SET_DATA_FORMAT, t, n);
 }
 
-/*
- * v0.24: every data format -> error 70 and the mux bind -> 3: the modem does not know the
- * EMBEDDED/1 port. Android opens it first with DPM (qmi_dpm_enabled=1): OPEN_PORT 0x0020, TLV 0x11
- * hardware data ports = u8 count + {u32 ep type, u32 interface, u32 rx endpoint, u32 tx endpoint}
- * (libqmi qmi-service-dpm.json). IPA endpoints from Linux ipa_data-v4.2.c: AP_MODEM_TX = 1,
- * AP_MODEM_RX = 9; which one the modem calls rx is unknown -> both orders are tried.
- */
 #define DPM_OPEN_PORT          0x0020
 STATIC CONST UINT32 mDpmPipes[][2] = { { 9, 1 }, { 1, 9 } };
 STATIC UINTN mDpmTry;
@@ -281,6 +285,7 @@ STATIC VOID WdaRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
 {
   UINT16 l, err = Result (D, Len);
   CONST UINT8 *v;
+  UINT32 ulAgg = mFmt[mFmtTry].Agg, dlAgg = mFmt[mFmtTry].Agg;
 
   if (Msg != WDA_SET_DATA_FORMAT) {
     return;
@@ -290,10 +295,12 @@ STATIC VOID WdaRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
     Out (", link layer %u", *(CONST UINT32 *)v);
   }
   if ((v = Tlv (D, Len, 0x12, &l)) != NULL && l >= 4) {
-    Out (", UL agg %u", *(CONST UINT32 *)v);
+    ulAgg = *(CONST UINT32 *)v;
+    Out (", UL agg %u", ulAgg);
   }
   if ((v = Tlv (D, Len, 0x13, &l)) != NULL && l >= 4) {
-    Out (", DL agg %u", *(CONST UINT32 *)v);
+    dlAgg = *(CONST UINT32 *)v;
+    Out (", DL agg %u", dlAgg);
   }
   Out ("\r\n");
   if (err != 0 && mFmtTry + 1 < ARRAY_SIZE (mFmt)) {
@@ -301,31 +308,125 @@ STATIC VOID WdaRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
     SetDataFormat ();
     return;
   }
+  IpaModemStart (ulAgg, dlAgg);                   /* start AP IPA ch 0/3 before START_NETWORK */
   BindMuxPort ();                                 /* accepted (or all variants failed): go on */
 }
 
 STATIC VOID StartNetwork(VOID)
 {
-  UINT8 t[3 + sizeof (T2_APN) + 4];
-  UINT16 n = 0, l = (UINT16)(sizeof (T2_APN) - 1);
+  CONST CHAR8 *apn = GetApn ();
+  UINT8 t[3 + 64 + 4];
+  UINT16 n = 0, l = (UINT16)AsciiStrLen (apn);
 
+  if (l > 63) {
+    l = 63;
+  }
   t[n++] = 0x14; *(UINT16 *)(t + n) = l; n += 2;
-  CopyMem (t + n, T2_APN, l); n = (UINT16)(n + l);
+  CopyMem (t + n, apn, l); n = (UINT16)(n + l);
   t[n++] = 0x19; *(UINT16 *)(t + n) = 1; n += 2; t[n++] = 4;      /* IPv4 */
   mStartSent = TRUE;
-  Out ("  wwan: WDS START_NETWORK apn \"%a\" IPv4\r\n", T2_APN);
+  Out ("  wwan: WDS START_NETWORK apn \"%a\" IPv4\r\n", apn);
   Send (CL_WDS, WDS_START_NETWORK, t, n);
 }
 
-STATIC VOID Ip4(CONST CHAR8 *Name, CONST UINT8 *D, UINT32 Len, UINT8 Type)
+STATIC UINT32 Ip4(CONST CHAR8 *Name, CONST UINT8 *D, UINT32 Len, UINT8 Type)
 {
   UINT16 l;
   CONST UINT8 *v = Tlv (D, Len, Type, &l);
-  UINT32 a;
+  UINT32 a = 0;
 
   if (v != NULL && l >= 4) {
     a = *(CONST UINT32 *)v;
     Out ("  wwan:   %a %u.%u.%u.%u\r\n", Name, (a >> 24) & 255, (a >> 16) & 255, (a >> 8) & 255, a & 255);
+  }
+  return a;
+}
+
+/* ---------------- Built-in ICMP Echo smoke test over IPA ---------------- */
+
+STATIC UINT16 IpCsum(CONST UINT8 *Buf, UINT32 Len)
+{
+  UINT32 sum = 0;
+
+  while (Len > 1) {
+    sum += (UINT32)(((UINT16)Buf[0] << 8) | Buf[1]);
+    Buf += 2;
+    Len -= 2;
+  }
+  if (Len != 0) {
+    sum += (UINT32)((UINT16)Buf[0] << 8);
+  }
+  while ((sum >> 16) != 0) {
+    sum = (sum & 0xFFFFu) + (sum >> 16);
+  }
+  return (UINT16)(~sum);
+}
+
+STATIC VOID SendIcmpPing(UINT32 DstIp4, UINT16 Seq)
+{
+  UINT8 pkt[60];
+  UINT16 csum, i;
+
+  if (mLocalIp4 == 0 || DstIp4 == 0) {
+    return;
+  }
+  ZeroMem (pkt, sizeof (pkt));
+  /* IPv4 header (20 B) */
+  pkt[0] = 0x45;
+  pkt[2] = 0; pkt[3] = (UINT8)sizeof (pkt);
+  pkt[4] = (UINT8)(Seq >> 8); pkt[5] = (UINT8)(Seq & 0xFFu);
+  pkt[8] = 64;     /* TTL */
+  pkt[9] = 1;      /* ICMP */
+  pkt[12] = (UINT8)(mLocalIp4 >> 24); pkt[13] = (UINT8)(mLocalIp4 >> 16);
+  pkt[14] = (UINT8)(mLocalIp4 >> 8);  pkt[15] = (UINT8)(mLocalIp4 & 0xFFu);
+  pkt[16] = (UINT8)(DstIp4 >> 24);    pkt[17] = (UINT8)(DstIp4 >> 16);
+  pkt[18] = (UINT8)(DstIp4 >> 8);     pkt[19] = (UINT8)(DstIp4 & 0xFFu);
+  csum = IpCsum (pkt, 20);
+  pkt[10] = (UINT8)(csum >> 8); pkt[11] = (UINT8)(csum & 0xFFu);
+
+  /* ICMP Echo Request (8 B hdr + 32 B payload) */
+  pkt[20] = 8;     /* Echo Request */
+  pkt[21] = 0;
+  pkt[24] = 0x53; pkt[25] = 0x50;   /* ID "SP" */
+  pkt[26] = (UINT8)(Seq >> 8); pkt[27] = (UINT8)(Seq & 0xFFu);
+  for (i = 0; i < 32; i++) {
+    pkt[28 + i] = (UINT8)(0x20 + i);
+  }
+  csum = IpCsum (pkt + 20, 40);
+  pkt[22] = (UINT8)(csum >> 8); pkt[23] = (UINT8)(csum & 0xFFu);
+
+  if (Seq < ARRAY_SIZE (mPingTxMs)) {
+    mPingTxMs[Seq] = ModemMs ();
+  }
+  Out ("  wwan: ICMP ping #%u -> %u.%u.%u.%u (%a)\r\n", Seq,
+       (DstIp4 >> 24) & 255, (DstIp4 >> 16) & 255, (DstIp4 >> 8) & 255, DstIp4 & 255,
+       IpaTxIp4 (QMAP_MUX_ID, pkt, sizeof (pkt)) ? "sent" : "tx-fail");
+}
+
+VOID WwanIp4Rx(UINT8 MuxId, CONST UINT8 *Pkt, UINT32 Len)
+{
+  UINT32 ihl;
+
+  if (Len < 20 || (Pkt[0] >> 4) != 4) {
+    return;
+  }
+  ihl = (UINT32)(Pkt[0] & 0x0Fu) * 4u;
+  if (ihl < 20 || Len < ihl) {
+    return;
+  }
+  if (Pkt[9] == 1 && Len >= ihl + 8 && Pkt[ihl] == 0) {
+    UINT16 id  = (UINT16)((Pkt[ihl + 4] << 8) | Pkt[ihl + 5]);
+    UINT16 seq = (UINT16)((Pkt[ihl + 6] << 8) | Pkt[ihl + 7]);
+    UINTN rtt  = (seq < ARRAY_SIZE (mPingTxMs) && mPingTxMs[seq] != 0) ? (ModemMs () - mPingTxMs[seq]) : 0;
+    mPingReplies++;
+    Out ("  wwan: *** PING REPLY mux=%u from %u.%u.%u.%u ttl=%u id=%04x seq=%u rtt=%u ms (%u B) ***\r\n",
+         MuxId, Pkt[12], Pkt[13], Pkt[14], Pkt[15], Pkt[8], id, seq, (UINT32)rtt, Len);
+    return;
+  }
+  mOtherIp4Rx++;
+  if (mOtherIp4Rx <= 10) {
+    Out ("  wwan: rx IPv4 mux=%u proto=%u %u.%u.%u.%u -> %u.%u.%u.%u (%u B)\r\n",
+         MuxId, Pkt[9], Pkt[12], Pkt[13], Pkt[14], Pkt[15], Pkt[16], Pkt[17], Pkt[18], Pkt[19], Len);
   }
 }
 
@@ -366,14 +467,20 @@ STATIC VOID WdsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
       Out ("  wwan: GET_CURRENT_SETTINGS error %u\r\n", err);
       return;
     }
-    Out ("  wwan: current settings from t2:\r\n");
-    Ip4 ("IPv4 address", D, Len, 0x1E);
-    Ip4 ("subnet mask ", D, Len, 0x21);
-    Ip4 ("gateway     ", D, Len, 0x20);
-    Ip4 ("DNS 1       ", D, Len, 0x15);
-    Ip4 ("DNS 2       ", D, Len, 0x16);
+    Out ("  wwan: current settings:\r\n");
+    mLocalIp4 = Ip4 ("IPv4 address", D, Len, 0x1E);
+    mMaskIp4  = Ip4 ("subnet mask ", D, Len, 0x21);
+    mGwIp4    = Ip4 ("gateway     ", D, Len, 0x20);
+    mDns1Ip4  = Ip4 ("DNS 1       ", D, Len, 0x15);
+    mDns2Ip4  = Ip4 ("DNS 2       ", D, Len, 0x16);
     if ((v = Tlv (D, Len, 0x29, &l)) != NULL && l >= 4) {
-      Out ("  wwan:   MTU %u\r\n", *(CONST UINT32 *)v);
+      mMtu = *(CONST UINT32 *)v;
+      Out ("  wwan:   MTU %u\r\n", mMtu);
+    }
+    if (mLocalIp4 != 0 && mPingSent == 0) {
+      mLastPingMs = ModemMs ();
+      mPingSent = 1;
+      SendIcmpPing (0x08080808u, mPingSent);       /* ping 8.8.8.8 */
     }
   }
 }
@@ -388,7 +495,7 @@ STATIC VOID Poll(VOID)
   if (mCl[CL_WDS].Up && mCl[CL_WDA].Up && !mFormatSent && !mDpmDone && mReg[0] == 1 && mReg[2] == 1 && DataOn ()) {
     if (mCl[CL_DPM].Up && !mSeqStarted) {
       mSeqStarted = TRUE;
-      DpmOpenPort ();                             /* DPM port -> format -> bind -> start */
+      DpmOpenPort ();                             /* DPM port -> format -> IPA start -> bind -> start */
     } else if (!mCl[CL_DPM].Up) {
       SetDataFormat ();
     }
@@ -423,6 +530,11 @@ VOID WwanPoll(VOID)
 {
   UINTN now = ModemMs ();
 
+  if (mLocalIp4 != 0 && mPingSent >= 1 && mPingSent < 5 && now - mLastPingMs >= 2000) {
+    mLastPingMs = now;
+    mPingSent++;
+    SendIcmpPing ((mPingSent == 4 && mDns1Ip4 != 0) ? mDns1Ip4 : 0x08080808u, mPingSent);
+  }
   if (now - mLastPoll >= POLL_MS) {
     mLastPoll = now;
     Poll ();

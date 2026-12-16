@@ -92,6 +92,7 @@
     <ClCompile Include="..\SpesModem\htc.c" />
     <ClCompile Include="..\SpesModem\htt.c" />
     <ClCompile Include="..\SpesModem\Glink.c" />
+    <ClCompile Include="..\SpesModem\ipa.c" />
     <ClCompile Include="..\SpesModem\log.c" />
     <ClCompile Include="..\SpesModem\ModemPas.c" />
     <ClCompile Include="..\SpesModem\ModemSvc.c" />

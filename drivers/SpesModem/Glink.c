@@ -682,6 +682,9 @@ VOID GlinkQrtrSpike(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
       SendOpen ();
     }
     busy = CePoll ();                           /* WLAN copy engines (no-op until CeStart) */
+    if (IpaPoll ()) {
+      busy = TRUE;
+    }
     ScanPoll ();
     HttPoll ();
     WwanPoll ();                                /* SIM / network status (QMI, log only) */
@@ -716,6 +719,7 @@ VOID GlinkQrtrSpike(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
   }
   SvcSummary ();
   WwanSummary ();
+  IpaSummary ();
   HtcSummary ();
   WmiSummary ();
   ScanSummary ();

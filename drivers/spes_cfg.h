@@ -128,3 +128,42 @@ static __inline BOOLEAN SpesRegConsumeDword(_In_ PCWSTR KeyPath, _In_ PCWSTR Val
     SpesRegDeleteValue(KeyPath, ValueName);
     return TRUE;
 }
+
+static __inline BOOLEAN SpesRegGetAscii(_In_ PCWSTR KeyPath, _In_ PCWSTR ValueName,
+                                        _Out_writes_(OutSize) PCHAR OutBuf, _In_ ULONG OutSize)
+{
+    UNICODE_STRING keyStr, valStr;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE hKey = NULL;
+    UCHAR buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 128 * sizeof(WCHAR)];
+    ULONG len = 0;
+    BOOLEAN found = FALSE;
+
+    if (OutSize == 0) {
+        return FALSE;
+    }
+    OutBuf[0] = '\0';
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return FALSE;
+    }
+    RtlInitUnicodeString(&keyStr, KeyPath);
+    InitializeObjectAttributes(&oa, &keyStr, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwOpenKey(&hKey, KEY_QUERY_VALUE, &oa))) {
+        RtlInitUnicodeString(&valStr, ValueName);
+        if (NT_SUCCESS(ZwQueryValueKey(hKey, &valStr, KeyValuePartialInformation, buf, sizeof(buf), &len))) {
+            PKEY_VALUE_PARTIAL_INFORMATION info = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+            if ((info->Type == REG_SZ || info->Type == REG_EXPAND_SZ) && info->DataLength >= sizeof(WCHAR)) {
+                PCWSTR ws = (PCWSTR)info->Data;
+                ULONG wchars = info->DataLength / sizeof(WCHAR);
+                ULONG i, o = 0;
+                for (i = 0; i < wchars && ws[i] != L'\0' && o + 1 < OutSize; i++) {
+                    OutBuf[o++] = (ws[i] < 0x80) ? (CHAR)ws[i] : '?';
+                }
+                OutBuf[o] = '\0';
+                found = (o > 0);
+            }
+        }
+        ZwClose(hKey);
+    }
+    return found;
+}
