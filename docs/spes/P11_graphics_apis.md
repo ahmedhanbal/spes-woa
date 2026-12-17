@@ -73,8 +73,20 @@ UWP player want `ID3D11VideoDevice`, i.e. the D3D11 video DDIs in the UMD, backe
 
 | Step | State |
 |---|---|
-| A1 WGL target on freedreno | code written 2026-12-17, not built on the phone yet |
-| A2 GDI present | code written 2026-12-17 |
-| A3 registration | written 2026-12-17, off by default (`WglEnable`) |
-| B1 `UmdAllowList` | written 2026-12-17 |
+| A1 WGL target on freedreno | builds (CI run 50015657170: `spesgpu_wgl.dll` ARM64, 19 `Drv*` exports, imports only system DLLs + `libglapi.dll`); not tried on the phone |
+| A2 GDI present | builds, not tried |
+| A3 registration | `12-opengl.cmd` / `undo-opengl.cmd`, not in the INF yet |
+| B1 `UmdAllowList` | builds (patch 0006), not tried |
 | A4, A5, B2, B3, C, D | open |
+
+Mesa patches for stage A: 0005 (wgl target), 0007 (Mesa's C++ `float16_t` clashes with clang's ARM64 `arm_neon.h`; renamed
+`mesa_float16_t`), 0008 (`util/strndup.h` steps aside for the shim's `fd_wddm_strndup`).
+
+### First test on the phone (A4)
+
+Files ready on the PC in `D:\Extras\spes-images\gl-test` (DLLs from CI run 50015657170, `glinfo.exe` from 50015657268):
+1. Copy the folder to the phone, e.g. `C:\spes\install\gl-test`; set `HKLM\SOFTWARE\Spes\Gpu` `UmdLog` = 1 for a log.
+2. Run `12-opengl.cmd` as administrator.
+3. Run `glinfo.exe` in the signed-in session (not over SSH directly: use a scheduled task with an interactive logon). Expect renderer
+   "FD610" or similar, "RESULT: hardware OpenGL drew correctly", and a low fps number (CPU copy per frame).
+4. Logs: `C:\Windows\Logs\spes\wgl-<pid>.log`, KMD log as usual. If anything breaks: `undo-opengl.cmd`.
