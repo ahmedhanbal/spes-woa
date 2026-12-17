@@ -73,16 +73,19 @@ UWP player want `ID3D11VideoDevice`, i.e. the D3D11 video DDIs in the UMD, backe
 
 | Step | State |
 |---|---|
-| A1 WGL target on freedreno | builds (CI run 50015657170: `spesgpu_wgl.dll` ARM64, 19 `Drv*` exports, imports only system DLLs + `libglapi.dll`); not tried on the phone |
-| A2 GDI present | builds, not tried |
-| A3 registration | `12-opengl.cmd` / `undo-opengl.cmd`, not in the INF yet |
+| A1 WGL target on freedreno | **works on the phone 2026-12-17** [measured]: `glinfo` reports vendor freedreno, renderer FD610, OpenGL 4.6 Compatibility, GLSL 4.60, Mesa 24.3.0-devel (CI run 50015657170) |
+| A2 GDI present | works [measured]: test picture read back correctly; 64.7 fps clear+swap in a 320x320 window (CPU copy per frame) |
+| A3 registration | installed with `12-opengl.cmd`; **needs a restart** - dxgkrnl reads `OpenGLDriverName` only when the adapter starts (before the restart `D3DKMTQueryAdapterInfo(KMTQAITYPE_UMOPENGLINFO)` returned an empty name and apps got GDI Generic); not in the INF yet |
 | B1 `UmdAllowList` | builds (patch 0006), not tried |
 | A4, A5, B2, B3, C, D | open |
 
 Mesa patches for stage A: 0005 (wgl target), 0007 (Mesa's C++ `float16_t` clashes with clang's ARM64 `arm_neon.h`; renamed
 `mesa_float16_t`), 0008 (`util/strndup.h` steps aside for the shim's `fd_wddm_strndup`).
 
-### First test on the phone (A4)
+### First test on the phone (A4) - passed 2026-12-17
+
+Run `glinfo.exe` from a folder the signed-in user can read (`C:\Users\Public\...`; from `C:\Windows\Temp` the scheduled task fails with 0x80070005). `wgl-<pid>.log` was not written with `UmdLog`=1: to check.
+
 
 Files ready on the PC in `D:\Extras\spes-images\gl-test` (DLLs from CI run 50015657170, `glinfo.exe` from 50015657268):
 1. Copy the folder to the phone, e.g. `C:\spes\install\gl-test`; set `HKLM\SOFTWARE\Spes\Gpu` `UmdLog` = 1 for a log.
