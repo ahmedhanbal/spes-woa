@@ -45,13 +45,24 @@ B3. Report the real feature level and caps, test Edge (`edge://gpu`), then a few
 
 ## Stage C: Vulkan ICD (Turnip)
 
-C1. Turnip's msm backend (`tu_knl_drm_msm.cc`) expects DRM sync objects and fence fds, which the KMD does not have. Plan: a new backend
-    `tu_knl_wddm.cc` on our escapes with timestamp-based syncs in user mode, the way the kgsl backend (Android's Qualcomm kernel
-    interface) handles them. Read both backends first.
-C2. WSI: Mesa's win32 WSI with a CPU blit to the window (software present), like A2.
-C3. Registration: `VulkanDriverName` in the adapter's driver key, plus the ICD JSON.
-C4. A610 is one of the oldest a6xx parts; check its entry in `src/freedreno/common/freedreno_devices.py` for Turnip (`fd_dev_info`)
-    in the Mesa version we use. Then DXVK on top for D3D9/10/11 games.
+Checked in the Mesa tree on 2026-12-17 [from the code]:
+- Turnip knows our GPU: `freedreno_devices.py` lists `GPUId(610)` together with 605, 608 and 612 (`a6xx_gen1_low`, 16 VSC pipes,
+  16 KiB compute shared memory). The same entry already drives the D3D10 UMD, so its basic values are proven on the phone.
+- A backend is a `struct tu_knl` (`tu_knl.h`): device init, submit queues, BO init / map / finish, queue submit, plus the vk_sync type.
+  Existing ones: `tu_knl_drm_msm.cc` (Linux msm, 1277 lines), `tu_knl_kgsl.cc` (Android kgsl, 1615 lines), virtio.
+- kgsl has no DRM sync objects either. Its `kgsl_syncobj` is a user-mode sync: unsignaled, signaled, a (queue, timestamp) pair, or a
+  sync file; waits go to the kernel per timestamp (`wait_timestamp_safe`). Our KMD has exactly that: one ring and `MSM_WAIT_FENCE`.
+
+C1. **Backend `tu_knl_wddm.cc`**: BOs, mapping and submit from `tu_knl_drm_msm.cc` (same msm ioctls, through the `fd_wddm` escape
+    shim), sync from `tu_knl_kgsl.cc` with the timestamp waits on `MSM_WAIT_FENCE`. No sync files (no external semaphore/fence export
+    at first). Enumeration: a Windows entry point that opens the adapter with `D3DKMTEnumAdapters2` + `D3DKMTOpenAdapterFromLuid`, picks
+    the one whose escape `SPESGPU_NR_VERSION` answers "msm", and creates a D3DKMT device for the escapes.
+C2. **Windows build of Turnip**: the largest part. Turnip includes Linux headers throughout (`xf86drm`, `sync_file`, `fcntl`, `poll`,
+    `sys/mman`); the `fd_wddm` include shims cover some. Expect many small portability patches.
+C3. WSI: Mesa's win32 WSI with a CPU blit to the window (software present), like A2.
+C4. Registration: `VulkanDriverName` in the adapter's driver key, plus the ICD JSON (`spesgpu_icd.json`).
+C5. KMD: likely nothing new at first. Later a real wait on several fences and per-queue priorities.
+C6. Then DXVK on top for D3D9/10/11 games.
 
 ## Stage D: D3D11 Video / DXVA2
 

@@ -6,6 +6,7 @@ on:
       - "drivers/**"
       - "tools/audio/**"
       - "tools/venus/**"
+      - "tools/gputest/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 
