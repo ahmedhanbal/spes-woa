@@ -1,0 +1,94 @@
+diff --git a/src/compiler/glsl/ast_to_hir.cpp b/src/compiler/glsl/ast_to_hir.cpp
+index 12f4644..2e704d7 100644
+--- a/src/compiler/glsl/ast_to_hir.cpp
++++ b/src/compiler/glsl/ast_to_hir.cpp
+@@ -2123,7 +2123,7 @@ ast_expression::do_hir(exec_list *instructions,
+       break;
+ 
+    case ast_float16_constant:
+-      result = new(ctx) ir_constant(float16_t(this->primary_expression.float16_constant));
++      result = new(ctx) ir_constant(mesa_float16_t(this->primary_expression.float16_constant));
+       break;
+ 
+    case ast_float_constant:
+diff --git a/src/compiler/glsl/builtin_functions.cpp b/src/compiler/glsl/builtin_functions.cpp
+index 031a1ac..2157b22 100644
+--- a/src/compiler/glsl/builtin_functions.cpp
++++ b/src/compiler/glsl/builtin_functions.cpp
+@@ -1053,7 +1053,7 @@ private:
+    ir_variable *out_lowp_var(const glsl_type *type, const char *name);
+    ir_variable *out_highp_var(const glsl_type *type, const char *name);
+    ir_variable *as_highp(ir_factory &body, ir_variable *var);
+-   ir_constant *imm(float16_t f16, unsigned vector_elements=1);
++   ir_constant *imm(mesa_float16_t f16, unsigned vector_elements=1);
+    ir_constant *imm(float f, unsigned vector_elements=1);
+    ir_constant *imm(bool b, unsigned vector_elements=1);
+    ir_constant *imm(int i, unsigned vector_elements=1);
+@@ -6056,7 +6056,7 @@ builtin_builder::as_highp(ir_factory &body, ir_variable *var)
+ }
+ 
+ ir_constant *
+-builtin_builder::imm(float16_t f16, unsigned vector_elements)
++builtin_builder::imm(mesa_float16_t f16, unsigned vector_elements)
+ {
+    return new(mem_ctx) ir_constant(f16, vector_elements);
+ }
+@@ -6098,7 +6098,7 @@ builtin_builder::imm(const glsl_type *type, const ir_constant_data &data)
+ }
+ 
+ #define IMM_FP(type, val) (glsl_type_is_double(type)) ? imm(val) : \
+-   (glsl_type_is_float_16(type)  ? imm((float16_t)val) : imm((float)val))
++   (glsl_type_is_float_16(type)  ? imm((mesa_float16_t)val) : imm((float)val))
+ 
+ ir_dereference_variable *
+ builtin_builder::var_ref(ir_variable *var)
+diff --git a/src/compiler/glsl/ir.cpp b/src/compiler/glsl/ir.cpp
+index 607ead4..1ac1b19 100644
+--- a/src/compiler/glsl/ir.cpp
++++ b/src/compiler/glsl/ir.cpp
+@@ -704,7 +704,7 @@ ir_constant::ir_constant(const struct glsl_type *type,
+    memcpy(& this->value, data, sizeof(this->value));
+ }
+ 
+-ir_constant::ir_constant(float16_t f16, unsigned vector_elements)
++ir_constant::ir_constant(mesa_float16_t f16, unsigned vector_elements)
+    : ir_rvalue(ir_type_constant)
+ {
+    this->const_elements = NULL;
+diff --git a/src/compiler/glsl/ir.h b/src/compiler/glsl/ir.h
+index 320ae9e..c995e2d 100644
+--- a/src/compiler/glsl/ir.h
++++ b/src/compiler/glsl/ir.h
+@@ -2194,7 +2194,7 @@ public:
+    ir_constant(uint16_t u16, unsigned vector_elements=1);
+    ir_constant(unsigned int u, unsigned vector_elements=1);
+    ir_constant(int i, unsigned vector_elements=1);
+-   ir_constant(float16_t f16, unsigned vector_elements=1);
++   ir_constant(mesa_float16_t f16, unsigned vector_elements=1);
+    ir_constant(float f, unsigned vector_elements=1);
+    ir_constant(double d, unsigned vector_elements=1);
+    ir_constant(uint64_t u64, unsigned vector_elements=1);
+diff --git a/src/util/half_float.h b/src/util/half_float.h
+index 779cf08..daea8c6 100644
+--- a/src/util/half_float.h
++++ b/src/util/half_float.h
+@@ -118,13 +118,13 @@ _mesa_half_is_negative(uint16_t h)
+ 
+ /* Helper class for disambiguating fp16 from uint16_t in C++ overloads */
+ 
+-struct float16_t {
++struct mesa_float16_t {
+    uint16_t bits;
+-   float16_t(float f) : bits(_mesa_float_to_half(f)) {}
+-   float16_t(double d) : bits(_mesa_float_to_half(d)) {}
+-   float16_t(uint16_t raw_bits) : bits(raw_bits) {}
+-   static float16_t one() { return float16_t(FP16_ONE); }
+-   static float16_t zero() { return float16_t(FP16_ZERO); }
++   mesa_float16_t(float f) : bits(_mesa_float_to_half(f)) {}
++   mesa_float16_t(double d) : bits(_mesa_float_to_half(d)) {}
++   mesa_float16_t(uint16_t raw_bits) : bits(raw_bits) {}
++   static mesa_float16_t one() { return mesa_float16_t(FP16_ONE); }
++   static mesa_float16_t zero() { return mesa_float16_t(FP16_ZERO); }
+ };
+ 
+ #endif

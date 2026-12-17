@@ -38,7 +38,7 @@ static const char *str(GLenum e)
     return s ? s : "(null)";
 }
 
-static int near(unsigned char a, unsigned char b)
+static int close_to(unsigned char a, unsigned char b)
 {
     return abs((int)a - (int)b) <= 4;
 }
@@ -106,8 +106,8 @@ int main(int argc, char **argv)
     glReadPixels(2, 250, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, corner);
     say("pixel in the triangle: %u %u %u (want 255 0 0)\n", px[0], px[1], px[2]);
     say("pixel in the corner:   %u %u %u (want 64 128 191)\n", corner[0], corner[1], corner[2]);
-    if (!near(px[0], 255) || !near(px[1], 0) || !near(px[2], 0) || !near(corner[0], 64) || !near(corner[1], 128) ||
-        !near(corner[2], 191)) {
+    if (!close_to(px[0], 255) || !close_to(px[1], 0) || !close_to(px[2], 0) || !close_to(corner[0], 64) || !close_to(corner[1], 128) ||
+        !close_to(corner[2], 191)) {
         say("RESULT: drawn wrong\n");
         ok = 0;
     }

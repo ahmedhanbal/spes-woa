@@ -72,6 +72,7 @@ jobs:
           # OpenGL ICD (P11 stage A): separate step so a GL build problem never blocks the D3D10 UMD
           ninja -C build -k 0 src/gallium/targets/wgl/spesgpu_wgl.dll 2>&1 | Tee-Object build-wgl.log
           if ($LASTEXITCODE) { Write-Warning "OpenGL ICD build failed (see build-wgl.log)" }
+          $global:LASTEXITCODE = 0
 
       - if: always()
         uses: actions/upload-artifact@v4
