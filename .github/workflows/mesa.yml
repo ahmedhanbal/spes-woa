@@ -1,4 +1,4 @@
-name: Build Mesa UMD (freedreno + d3d10umd, Windows ARM64)
+name: Build Mesa UMD (freedreno: d3d10umd + OpenGL ICD, Windows ARM64)
 
 on:
   workflow_dispatch:
@@ -65,10 +65,13 @@ jobs:
           meson setup build mesa --cross-file cross-arm64.txt --buildtype=release -Ddebug=true `
             -Dgallium-drivers=freedreno -Dgallium-d3d10umd=true -Dgallium-d3d10-dll-name=spesgpu_d3d10 `
             -Dvulkan-drivers= -Dplatforms=windows -Db_vscrt=mt -Dzlib:default_library=static -Dllvm=disabled -Dzstd=disabled -Dshader-cache=disabled `
-            -Dshared-glapi=enabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dbuild-tests=false 2>&1 | Tee-Object configure.log
+            -Dshared-glapi=enabled -Dgles1=disabled -Dgles2=disabled -Dopengl=true -Dgallium-wgl-dll-name=spesgpu_wgl -Dbuild-tests=false 2>&1 | Tee-Object configure.log
           if ($LASTEXITCODE) { throw "meson setup failed" }
           ninja -C build -k 0 src/gallium/targets/d3d10umd/spesgpu_d3d10.dll 2>&1 | Tee-Object build.log
           if ($LASTEXITCODE) { throw "ninja failed" }
+          # OpenGL ICD (P11 stage A): separate step so a GL build problem never blocks the D3D10 UMD
+          ninja -C build -k 0 src/gallium/targets/wgl/spesgpu_wgl.dll 2>&1 | Tee-Object build-wgl.log
+          if ($LASTEXITCODE) { Write-Warning "OpenGL ICD build failed (see build-wgl.log)" }
 
       - if: always()
         uses: actions/upload-artifact@v4
@@ -77,6 +80,7 @@ jobs:
           path: |
             configure.log
             build.log
+            build-wgl.log
             build/meson-logs/meson-log.txt
 
       - uses: actions/upload-artifact@v4
@@ -85,4 +89,7 @@ jobs:
           path: |
             build/src/gallium/targets/d3d10umd/*.dll
             build/src/gallium/targets/d3d10umd/*.pdb
+            build/src/gallium/targets/wgl/*.dll
+            build/src/gallium/targets/wgl/*.pdb
+            build/src/mapi/shared-glapi/*.dll
             build/subprojects/**/*.dll

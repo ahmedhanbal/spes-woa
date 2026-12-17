@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE) { throw "tgputest build failed" }
           cl /nologo /O2 /W3 /EHsc tools\gputest\d3dtest.cpp /Fe:out\tgputest\d3dtest.exe d3d11.lib dxgi.lib d3dcompiler.lib
           if ($LASTEXITCODE) { throw "d3dtest build failed" }
+          cl /nologo /O2 /W3 tools\gputest\glinfo.c /Fe:out\tgputest\glinfo.exe opengl32.lib user32.lib gdi32.lib
+          if ($LASTEXITCODE) { throw "glinfo build failed" }
 
       - name: Build taudio (SpesAudio lab tool)
         shell: pwsh

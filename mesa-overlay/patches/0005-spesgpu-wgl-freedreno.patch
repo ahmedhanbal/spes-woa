@@ -1,0 +1,77 @@
+diff --git a/src/gallium/targets/wgl/meson.build b/src/gallium/targets/wgl/meson.build
+index de50809..b39ec8f 100644
+--- a/src/gallium/targets/wgl/meson.build
++++ b/src/gallium/targets/wgl/meson.build
+@@ -13,7 +13,7 @@ wgl_def = custom_target(
+ gallium_wgl_name = get_option('gallium-wgl-dll-name')
+ libgallium_wgl = shared_library(
+   gallium_wgl_name,
+-  ['wgl.c', 'dxgi_framebuffer.cpp'],
++  ['wgl.c', 'dxgi_framebuffer.cpp', 'spes_wgl.c'],
+   vs_module_defs : wgl_def,
+   include_directories : [
+     inc_include, inc_src, inc_mapi, inc_mesa, inc_gallium, inc_gallium_aux, inc_wgl, inc_gallium_winsys, inc_gallium_winsys_sw, inc_gallium_drivers,
+@@ -24,7 +24,7 @@ libgallium_wgl = shared_library(
+   ],
+   dependencies : [
+     dep_ws2_32, idep_nir, idep_mesautil, driver_swrast,
+-    driver_d3d12, driver_zink, driver_virgl, winsys_d3d12_wgl
++    driver_d3d12, driver_zink, driver_virgl, driver_freedreno, winsys_d3d12_wgl
+   ],
+   link_args : gallium_wgl_link_args,
+   name_prefix : '',
+diff --git a/src/gallium/targets/wgl/wgl.c b/src/gallium/targets/wgl/wgl.c
+index f11629e..bc71694 100644
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -68,6 +68,12 @@
+ static bool use_virgl = false;
+ #endif
+ 
++#ifdef GALLIUM_FREEDRENO
++/* SpesGpu: Adreno 610 over the SpesGpuW KMD (spes_wgl.c) */
++#include "spes_wgl.h"
++static bool use_freedreno = false;
++#endif
++
+ 
+ #ifdef GALLIUM_LLVMPIPE
+ static bool use_llvmpipe = false;
+@@ -86,6 +92,13 @@ wgl_screen_create_by_name(HDC hDC, const char* driver, struct sw_winsys *winsys)
+ {
+    struct pipe_screen* screen = NULL;
+ 
++#ifdef GALLIUM_FREEDRENO
++   if (strcmp(driver, "freedreno") == 0) {
++      screen = spes_wgl_create_screen(hDC);
++      if (screen)
++         use_freedreno = true;
++   }
++#endif
+ #ifdef GALLIUM_VIRGL
+    if (strcmp(driver, "virgl") == 0) {
+       screen = virgl_gdi_screen_create(gdikmt_create_from_hdc(hDC));
+@@ -135,6 +148,9 @@ wgl_screen_create(HDC hDC)
+ 
+    const char *const drivers[] = {
+       debug_get_option("GALLIUM_DRIVER", ""),
++#ifdef GALLIUM_FREEDRENO
++      sw_only ? "" : "freedreno",
++#endif
+ #ifdef GALLIUM_VIRGL
+       sw_only ? "" : "virgl",
+ #endif
+@@ -191,6 +207,13 @@ wgl_present(struct pipe_screen *screen,
+    struct sw_displaytarget *dt = NULL;
+ #endif
+ 
++#ifdef GALLIUM_FREEDRENO
++   if (use_freedreno) {
++      spes_wgl_present(screen, ctx, res, hDC);
++      return;
++   }
++#endif
++
+ #ifdef GALLIUM_VIRGL
+    if (use_virgl) {
+       screen->flush_frontbuffer(screen, ctx, res, 0, 0, hDC, 0, NULL);
