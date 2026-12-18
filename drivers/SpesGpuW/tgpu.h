@@ -20,7 +20,7 @@
 #include "spesgpu_escape.h"
 #include "../spes_cfg.h"
 
-#define TGPU_VERSION        "v0.48"
+#define TGPU_VERSION        "v0.49"
 #define TGPU_POOL_TAG       'WupG'
 #define TGPU_PARAMS         SPES_SVC_PARAMS(L"SpesGpuW")
 
@@ -61,6 +61,8 @@ BOOLEAN   HwReady(VOID);
    physically contiguous below 4 GB with GPU VA = PA. The LPAE page-table path (0) still faults on
    the first CP fetch (translation fault, FSYNR0 level 0) - to be debugged later. */
 #define TGPU_IDENTITY 1
+SIZE_T    PoolSize(VOID);
+VOID      PoolTerm(VOID);
 PMDL      TgAllocPages(SIZE_T Size, PULONGLONG Iova, PVOID *KernelVa);
 VOID      TgFreePages(PMDL Mdl, PVOID KernelVa, SIZE_T Size, ULONGLONG Iova);
 NTSTATUS  MmuMap(ULONGLONG Va, PMDL Mdl, SIZE_T Size);

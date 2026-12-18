@@ -207,6 +207,20 @@ static NTSTATUS TgStartDevice(const PVOID Ctx, PDXGK_START_INFO StartInfo, PDXGK
         DXGK_DEVICE_INFO di;
         NTSTATUS st = a->Dxgk.DxgkCbGetDeviceInformation(a->Dxgk.DeviceHandle, &di);
         LogPrint("GetDeviceInformation: %08x\n", st);
+        if (NT_SUCCESS(st) && di.PhysicalDeviceObject != NULL && PoolSize() != 0) {
+            /* v0.49: the reserved pool as "memory size" in dxdiag / Win32_VideoController (label only:
+               the one VidMm segment stays the aperture over system RAM) */
+            HANDLE k;
+            if (NT_SUCCESS(IoOpenDeviceRegistryKey(di.PhysicalDeviceObject, PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &k))) {
+                UNICODE_STRING n1 = RTL_CONSTANT_STRING(L"HardwareInformation.qwMemorySize");
+                UNICODE_STRING n2 = RTL_CONSTANT_STRING(L"HardwareInformation.MemorySize");
+                ULONGLONG q = PoolSize();
+                ULONG d32 = (ULONG)q;
+                ZwSetValueKey(k, &n1, 0, REG_QWORD, &q, sizeof(q));
+                ZwSetValueKey(k, &n2, 0, REG_DWORD, &d32, sizeof(d32));
+                ZwClose(k);
+            }
+        }
         if (NT_SUCCESS(st) && di.TranslatedResourceList != NULL) {
             PCM_PARTIAL_RESOURCE_LIST pl = &di.TranslatedResourceList->List[0].PartialResourceList;
             ULONG i;
@@ -291,6 +305,7 @@ static VOID TgResetDevice(const PVOID Ctx)
 static VOID TgUnload(VOID)
 {
     GuardStop();
+    PoolTerm();
     LogClose();
 }
 
@@ -1212,7 +1227,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS st;
 
     LogOpen();
-    LogPrint("==== SpesGpuW " TGPU_VERSION " (display + msm escapes, step C2, 1 ms high-res vsync, gpu.mhz, async present flips) ====\n");
+    LogPrint("==== SpesGpuW " TGPU_VERSION " (display + msm escapes, step C2, 1 ms high-res vsync, gpu.mhz, async present flips, contiguous GPU pool) ====\n");
     MsmInit();
     RtlZeroMemory(&d, sizeof(d));
     d.Version = DXGKDDI_INTERFACE_VERSION_WDDM1_3;

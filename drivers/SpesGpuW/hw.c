@@ -616,6 +616,132 @@ VOID VaFree(ULONGLONG Va, SIZE_T Size)
     }
 }
 
+/* ---------------------------------------------------------------- v0.49: contiguous pool
+ *
+ * Identity mode needs every buffer physically contiguous, and the display engine scans out BO
+ * physical addresses. After some uptime the RAM below 4 GB is too fragmented for one 10-12 MB block
+ * (a full-screen 1080x2400 primary) although GBs are free: GEM_NEW failed and DWM crash-looped.
+ * DriverEntry runs early in boot, so the pool is taken then (plain Windows RAM, given back at every
+ * shutdown; nothing in UEFI or on disk). Buffers >= TGPU_POOL_MIN come from the pool first; small
+ * ones from MmAllocateContiguousMemory, falling back to the pool. Parameters\GpuPoolMB (default 128,
+ * 0 = off), 64 KB chunks tracked in an RTL_BITMAP. */
+#define TGPU_POOL_CHUNK     (64 * 1024)
+#define TGPU_POOL_MIN       (1024 * 1024)
+
+static PUCHAR      g_PoolVa;
+static ULONGLONG   g_PoolPa;
+static SIZE_T      g_PoolSize;
+static RTL_BITMAP  g_PoolMap;
+static PULONG      g_PoolBits;
+static KSPIN_LOCK  g_PoolLock;
+static ULONG       g_PoolUsedChunks, g_PoolPeakChunks;
+
+VOID PoolInit(VOID)
+{
+    PHYSICAL_ADDRESS lo, hi, bound;
+    ULONG mb = SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 128);
+    ULONG chunks;
+
+    KeInitializeSpinLock(&g_PoolLock);
+    if (mb > 1024) {
+        mb = 1024;
+    }
+    lo.QuadPart = 0;
+    hi.QuadPart = 0xEFFFFFFF;
+    bound.QuadPart = 0;
+    for (; mb >= 16; mb /= 2) {                          /* smaller if 128 MB is not there */
+        g_PoolVa = (PUCHAR)MmAllocateContiguousMemorySpecifyCache((SIZE_T)mb << 20, lo, hi, bound, MmWriteCombined);
+        if (g_PoolVa != NULL) {
+            break;
+        }
+    }
+    if (g_PoolVa == NULL) {
+        LogPrint("pool: off (GpuPoolMB %u)\n", SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 128));
+        return;
+    }
+    g_PoolSize = (SIZE_T)mb << 20;
+    chunks = (ULONG)(g_PoolSize / TGPU_POOL_CHUNK);
+    g_PoolBits = (PULONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, ((chunks + 31) / 32) * sizeof(ULONG), TGPU_POOL_TAG);
+    if (g_PoolBits == NULL) {
+        MmFreeContiguousMemorySpecifyCache(g_PoolVa, g_PoolSize, MmWriteCombined);
+        g_PoolVa = NULL;
+        g_PoolSize = 0;
+        return;
+    }
+    RtlInitializeBitMap(&g_PoolMap, g_PoolBits, chunks);
+    RtlClearAllBits(&g_PoolMap);
+    g_PoolPa = (ULONGLONG)MmGetPhysicalAddress(g_PoolVa).QuadPart;
+    LogPrint("pool: %u MB contiguous at PA %llx (%u chunks of 64 KB, buffers >= 1 MB use it first)\n", mb, g_PoolPa,
+             chunks);
+}
+
+SIZE_T PoolSize(VOID)
+{
+    return g_PoolSize;
+}
+
+static PVOID PoolAlloc(SIZE_T Size)
+{
+    KIRQL irql;
+    ULONG n, i;
+
+    if (g_PoolVa == NULL) {
+        return NULL;
+    }
+    n = (ULONG)((Size + TGPU_POOL_CHUNK - 1) / TGPU_POOL_CHUNK);
+    KeAcquireSpinLock(&g_PoolLock, &irql);
+    i = RtlFindClearBitsAndSet(&g_PoolMap, n, 0);
+    if (i != 0xFFFFFFFF) {
+        g_PoolUsedChunks += n;
+        if (g_PoolUsedChunks > g_PoolPeakChunks) {
+            g_PoolPeakChunks = g_PoolUsedChunks;
+        }
+    }
+    KeReleaseSpinLock(&g_PoolLock, irql);
+    return i == 0xFFFFFFFF ? NULL : g_PoolVa + (SIZE_T)i * TGPU_POOL_CHUNK;
+}
+
+static BOOLEAN PoolOwns(PVOID Va)
+{
+    return g_PoolVa != NULL && (PUCHAR)Va >= g_PoolVa && (PUCHAR)Va < g_PoolVa + g_PoolSize;
+}
+
+static VOID PoolFree(PVOID Va, SIZE_T Size)
+{
+    KIRQL irql;
+    ULONG n = (ULONG)((Size + TGPU_POOL_CHUNK - 1) / TGPU_POOL_CHUNK);
+    ULONG i = (ULONG)(((PUCHAR)Va - g_PoolVa) / TGPU_POOL_CHUNK);
+
+    KeAcquireSpinLock(&g_PoolLock, &irql);
+    RtlClearBits(&g_PoolMap, i, n);
+    g_PoolUsedChunks -= n;
+    KeReleaseSpinLock(&g_PoolLock, irql);
+}
+
+/* driver unload (update without restart): give the pool back unless a buffer still lives in it */
+VOID PoolTerm(VOID)
+{
+    if (g_PoolVa == NULL) {
+        return;
+    }
+    if (g_PoolUsedChunks != 0) {
+        LogPrint("pool: %u KB still in use at unload, kept\n", g_PoolUsedChunks * 64);
+        return;
+    }
+    MmFreeContiguousMemorySpecifyCache(g_PoolVa, g_PoolSize, MmWriteCombined);
+    ExFreePoolWithTag(g_PoolBits, TGPU_POOL_TAG);
+    g_PoolVa = NULL;
+    g_PoolSize = 0;
+}
+
+VOID PoolLogUse(VOID)
+{
+    if (g_PoolVa != NULL) {
+        LogPrint("pool: %u of %u KB in use (peak %u KB)\n", g_PoolUsedChunks * 64, (ULONG)(g_PoolSize / 1024),
+                 g_PoolPeakChunks * 64);
+    }
+}
+
 /* ---------------------------------------------------------------- kernel buffers */
 
 /* GPU-visible pages: identity mode = contiguous WC memory below 4 GB, GPU VA = PA */
@@ -623,20 +749,33 @@ PMDL TgAllocPages(SIZE_T Size, PULONGLONG Iova, PVOID *KernelVa)
 {
 #if TGPU_IDENTITY
     PHYSICAL_ADDRESS lo, hi, bound;
-    PVOID va;
+    PVOID va = NULL;
     PMDL mdl;
 
     lo.QuadPart = 0;
     hi.QuadPart = 0xEFFFFFFF;
     bound.QuadPart = 0;
     Size = ROUND_TO_PAGES(Size);
-    va = MmAllocateContiguousMemorySpecifyCache(Size, lo, hi, bound, MmWriteCombined);
+    if (Size >= TGPU_POOL_MIN) {
+        va = PoolAlloc(Size);
+    }
     if (va == NULL) {
+        va = MmAllocateContiguousMemorySpecifyCache(Size, lo, hi, bound, MmWriteCombined);
+    }
+    if (va == NULL && Size < TGPU_POOL_MIN) {
+        va = PoolAlloc(Size);
+    }
+    if (va == NULL) {
+        PoolLogUse();
         return NULL;
     }
     mdl = IoAllocateMdl(va, (ULONG)Size, FALSE, FALSE, NULL);
     if (mdl == NULL) {
-        MmFreeContiguousMemorySpecifyCache(va, Size, MmWriteCombined);
+        if (PoolOwns(va)) {
+            PoolFree(va, Size);
+        } else {
+            MmFreeContiguousMemorySpecifyCache(va, Size, MmWriteCombined);
+        }
         return NULL;
     }
     MmBuildMdlForNonPagedPool(mdl);
@@ -672,7 +811,11 @@ VOID TgFreePages(PMDL Mdl, PVOID KernelVa, SIZE_T Size, ULONGLONG Iova)
 #if TGPU_IDENTITY
     UNREFERENCED_PARAMETER(Iova);
     IoFreeMdl(Mdl);
-    MmFreeContiguousMemorySpecifyCache(KernelVa, ROUND_TO_PAGES(Size), MmWriteCombined);
+    if (PoolOwns(KernelVa)) {
+        PoolFree(KernelVa, ROUND_TO_PAGES(Size));
+    } else {
+        MmFreeContiguousMemorySpecifyCache(KernelVa, ROUND_TO_PAGES(Size), MmWriteCombined);
+    }
 #else
     UNREFERENCED_PARAMETER(KernelVa);
     MmuUnmap(Iova, Size);

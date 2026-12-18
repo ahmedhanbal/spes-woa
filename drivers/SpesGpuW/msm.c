@@ -27,12 +27,14 @@ static TGPU_BO *g_BoTable[BO_MAX];
 static ULONG g_NextHandle = 1;
 
 VOID HwInit(VOID);
+VOID PoolInit(VOID);
 
 VOID MsmInit(VOID)
 {
     KeInitializeMutex(&g_BoLock, 0);
     InitializeListHead(&g_Bos);
     InitializeListHead(&g_Owns);
+    PoolInit();                                          /* v0.49: early in boot, RAM not fragmented yet */
     HwInit();
 }
 
