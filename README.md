@@ -1,9 +1,9 @@
 # spes-woa
 
-Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
+Windows 11 on ARM (Windows-on-ARM, WoA) for the **Redmi Note 11 (spes, SM6225)**.
 
 <p align="center">
-  <img src="docs/spes/screenshots/desktop.jpg" width="23%" alt="Windows 11 desktop on the Redmi Note 11">
+  <img src="docs/spes/screenshots/boot-menu.jpeg" width="23%" alt="Silicium Boot Menu on RN11">
   <img src="docs/spes/screenshots/start-menu.jpg" width="23%" alt="Start menu, drawn by the Adreno 610">
   <img src="docs/spes/screenshots/about.jpg" width="23%" alt="Settings, About: Redmi Note 11, Snapdragon 680, Windows 11 Pro 22H2, 10 touch points">
   <img src="docs/spes/screenshots/mobile-data.jpg" width="23%" alt="Mobile Data, SIM1 4G LTE">
@@ -18,42 +18,53 @@ Windows 11 on ARM for the **Redmi Note 11 (spes, SM6225)**.
 
 ## Status
 
-Windows 11 Pro ARM64 (22H2, build 22621) runs from the internal storage, next to Android. Tested on one phone (4 GB RAM).
+Windows 11 Pro ARM64 (22H2, build 22621) dual booted by shrinking android userdata parition.
 
-| Feature                                                   | State                                                     |
-| --------------------------------------------------------- | --------------------------------------------------------- |
-| UEFI boot menu: Windows, Android, OrangeFox, Fastboot     | works, from `boot_b` or with `fastboot boot`              |
-| Display, touch (10 points), screen rotation (90/180/270)  | works                                                     |
-| Adreno 610, desktop drawn by the GPU                      | works at 1025 MHz (up to 60 fps direct scanout)           |
-| CPU at its stock top speeds                               | works                                                     |
-| Wi-Fi (WPA2, 802.11g and n)                               | works                                                     |
-| Bluetooth (WCN3950, Classic + BLE, pairing, file transfer)| works (`SpesBt`, inbox Windows Bluetooth stack)           |
-| Sensors (ADSP hub: accel, gyro, mag, ambient light)       | works: auto-brightness and auto-rotation with toggles     |
-| Battery level                                             | works, read only                                          |
-| Volume buttons, power button locks + OLED screen off      | work (wakes cleanly on power button)                      |
-| Gestures: back from the left edge, two-finger right click | work                                                      |
-| USB host                                                  | works when the drive is attached in the boot menu         |
-| Speakers & 3.5 mm headphone jack                          | work: stereo speakers, headphones, inline mic, plug detect|
-| Microphones                                               | work: dual-mic (`AMIC1`+`AMIC3`) noise reduction + headset|
-| Mobile data, calls, camera, fingerprint, S0ix standby     | not working                                               |
+Legend: ✅ works · 🚧 in progress · ❌ not working
+
+| Area | Feature | Status | Description |
+| --- | --- | --- | --- |
+| **Boot & system** | Multi Opt Boot Menu | ✅ Works | Dual booted with Android. Options to reboot to Fastboot, Recovery and Android from Silicium Menu |
+| **Display & input** | Panel, rotation | ✅ Works | 1080x2400; hardware rotation at 90/180/270 |
+| | Touch | ✅ Works | 10-point multitouch |
+| | Gestures | ✅ Works | Back-swipe from the left edge, two-finger tap for right click |
+| | Brightness | ✅ Works | Auto-brightness via ADSP ambient-light sensor; readable down to 0% |
+| **GPU (Adreno 610)** | Desktop (WDDM/DWM) | ✅ Works | Hardware-accelerated desktop at 1025 MHz, up to 60 fps direct scanout |
+| | Direct3D 10 | ✅ Works | `d3d10umd`, DWM-only by default |
+| | OpenGL | ✅ Works | Mesa Freedreno WGL ICD, OpenGL 4.6; **not yet wired into Edge / UWP apps** |
+| | Direct3D 11 | 🚧 In progress | UMD work started |
+| | Vulkan | 🚧 In progress | Turnip ICD planned (design only, not implemented) |
+| | Video decode (DXVA2) | 🚧 In progress | Depends on the Direct3D 11 video DDIs above |
+| **Audio** | Speakers | ✅ Works | Stereo output via the Elite ADSP audio path |
+| | Headphone jack | ✅ Works | 3.5 mm output, inline mic, plug detection |
+| | Microphones | ✅ Works | Dual-mic (`AMIC1` + `AMIC3`) adaptive noise reduction |
+| **Connectivity** | Wi-Fi | ✅ Works | WPA2, 802.11g/n |
+| | Bluetooth | ✅ Works | WCN3950, Classic + BLE, pairing and file transfer via the inbox Bluetooth stack |
+| | USB host | ✅ Works | Drive must be attached while the boot menu is on screen |
+| **SIMs** | Mobile data | ✅ Works | 4G LTE over IPA/GSI |
+| | Calls | 🚧 In progress | Design only; Not yet implemented |
+| **Sensors** | Accelerometer, gyro, magnetometer | ✅ Works | Exposed via the ADSP sensors hub |
+| | Auto-rotate | ✅ Works | Driven by the accelerometer, with a toggle |
+| **Power** | Battery level | ✅ Works | - |
+| | Screen lock | ✅ Works | Power button locks Windows and turns the OLED off; wakes cleanly |
+| | Sleep / standby | ❌ Not working | Full Modern Standby (S0ix) not implemented; screen-off only (see Power below) |
+| **Video decode** | Hardware decode (Venus VPU) | ✅ Works | H.264 / HEVC / VP9 via a Media Foundation MFT, verified with test clips |
+| **Not supported yet** | Camera | ❌ Not working | - |
+| | Fingerprint sensor | ❌ Not working | - |
 
 Do not install Windows 11 24H2 or later: it does not start on this SoC. The steps in `tools/winusb/install` are for this
 phone only, and changing partitions or boot slots can cost you your data. Details and measured facts: `docs/spes/HANDOFF.md`.
 What comes next: `docs/spes/ROADMAP.md`.
 
-Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same SoC family.
-
-## Naming
-
-Files and identifiers were renamed from Topaz/tapas to Spes/spes. Code that is specific to spes: the max77729 charger, gauge and
-Type-C parts, the memory addresses, the audio path for the older Elite firmware and the aw87559 amps. The originals are in
-`docs/reference-topaz/` and `uefi/patches/reference-tapas/`.
+## Credits
+ - Initially Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same Bengal SoC family.
+ - Uses [Project Silicium](https://github.com/Project-Silicium) for UEFI menu 
 
 ## Directory structure
 
 ```
 spes-woa/
-├── README.md                     this file
+├── README.md                     
 ├── NOTICE.md                     third-party notices and where this tree came from
 ├── .github/workflows/            CI inherited from topaz-woa (build.yml, mesa.yml), not adapted
 ├── docs/
@@ -93,9 +104,3 @@ spes-woa/
 └── reference/
     └── max77729-linux/           Linux max77729 charger/fuel-gauge driver sources (GPL, from ahmedhanbal's spes kernel)
 ```
-
-## Build order
-
-1. Build the UEFI: `uefi/build_spes_uefi.sh <Mu-Silicium checkout> out.img` (needs adapting and testing for spes).
-2. `fastboot boot out.img`, never flash untested images.
-3. Follow `docs/spes/HANDOFF.md` section 8.
