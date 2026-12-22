@@ -8,7 +8,7 @@ on:
 
 env:
   DXVK_TAG: v2.6.2
-  LLVM_MINGW: 20261215
+  LLVM_MINGW: 20250528
 
 jobs:
   dxvk:
