@@ -276,9 +276,22 @@ static VOID QueueEmptyBuf(ULONG Sid, DMA_BUF *B, ULONG FilledLen, ULONGLONG TsUs
 
 static UCHAR g_RxPkt[4096];
 
+static VOID DelayHalfMs(VOID)
+{
+    PEX_TIMER t = ExAllocateTimer(NULL, NULL, EX_TIMER_HIGH_RESOLUTION);
+
+    if (t == NULL) {
+        DelayMs(1);
+        return;
+    }
+    ExSetTimer(t, -5000LL, 0, NULL);
+    KeWaitForSingleObject(t, Executive, KernelMode, FALSE, NULL);
+    ExDeleteTimer(t, TRUE, FALSE, NULL);
+}
+
 static VOID PumpMessages(ULONG MaxPollMs, BOOLEAN StopOnFrame)
 {
-    ULONG pktBytes = 0, elapsed = 0;
+    ULONG pktBytes = 0, elapsed = 0, shortWaits = 0;
 
     for (;;) {
         BOOLEAN gotAny = FALSE;
@@ -452,7 +465,14 @@ static VOID PumpMessages(ULONG MaxPollMs, BOOLEAN StopOnFrame)
         if (MaxPollMs == 0) {
             break;
         }
-        DelayMs(1);
+        if (StopOnFrame && g_Sess.SeqConfigured && g_Sess.WaitMsgType == 0) {
+            /* a frame is due: DelayMs(1) takes a whole clock tick (15.6 ms), too coarse for 30 fps */
+            DelayHalfMs();
+            if (++shortWaits < 8u) continue;    /* 4 ms per step, as long in total as the coarse wait was at least */
+            shortWaits = 0;
+        } else {
+            DelayMs(1);
+        }
         elapsed += 1;
     }
 }

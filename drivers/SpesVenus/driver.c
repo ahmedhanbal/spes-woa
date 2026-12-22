@@ -8,7 +8,7 @@
  */
 #include "venus.h"
 
-#define SPES_VENUS_VERSION      "v0.7"
+#define SPES_VENUS_VERSION      "v0.8"
 #define VENUS_LOG_PATH          SPES_LOG_PATH(L"SpesVenus.log")
 
 /* Hardware bases from spes.dts */
