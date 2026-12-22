@@ -231,6 +231,16 @@ extern "C" VOID WlanOnScanDone(LONG Status)
 
 /* ---------------- commands ---------------- */
 
+/*
+ * The timers belong to the WDF device. When the device restarts while this image stays loaded (driver
+ * update, Wi-Fi switched off and on) they are deleted with it, and a handle kept in a global then
+ * crashed the next scan (bugcheck 0x7E in Wdf01000, dump of 2026-12-22).
+ */
+static void EvtScanTimerCleanup(WDFOBJECT Timer)
+{
+    InterlockedCompareExchangePointer((PVOID volatile *)&s_ScanTimer, nullptr, Timer);
+}
+
 static void ScanTimerCreate(void)
 {
     WDF_TIMER_CONFIG config;
@@ -245,6 +255,7 @@ static void ScanTimerCreate(void)
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
     attrs.ParentObject = g_Wifi->Device;
     attrs.ExecutionLevel = WdfExecutionLevelPassive;   /* WiFiCx indications at PASSIVE_LEVEL */
+    attrs.EvtCleanupCallback = EvtScanTimerCleanup;
     s = WdfTimerCreate(&config, &attrs, &s_ScanTimer);
     if (!NT_SUCCESS(s)) {
         WLOG("WdfTimerCreate: %08x\r\n", s);

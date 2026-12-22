@@ -19,6 +19,11 @@ static EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 static BOOLEAN   g_GuardEnabled;
 static WDFDEVICE g_WwanCtrlDev;
 
+/* SpesWwan keeps function pointers into this driver and a handle to the bridge device. It must drop both before the bridge
+   is deleted: its handle kept the old image loaded over a driver update, and its next request went to a deleted device. */
+static PVOID volatile s_WwanGone;
+static volatile LONG  s_WwanClosing;
+
 static VOID EvtWwanIoctl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
 {
     NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
@@ -31,15 +36,23 @@ static VOID EvtWwanIoctl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size
         if (InLen >= sizeof(*inBuf) && OutLen >= sizeof(*outBuf) &&
             NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(*inBuf), (PVOID *)&inBuf, NULL)) &&
             NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof(*outBuf), (PVOID *)&outBuf, NULL))) {
-            WwanSetClient(inBuf->RxFn, inBuf->RxCtx);
-            outBuf->TxFn     = WwanTxQueue;
-            outBuf->GetCfgFn = WwanGetConfig;
-            info   = sizeof(*outBuf);
-            status = STATUS_SUCCESS;
+            SPES_WWAN_ATTACH_IN in = *inBuf;               /* METHOD_BUFFERED: same memory as outBuf */
+            InterlockedExchangePointer(&s_WwanGone, (PVOID)in.HostGoneFn);
+            if (InterlockedCompareExchange(&s_WwanClosing, 0, 0) != 0) {
+                InterlockedExchangePointer(&s_WwanGone, NULL);
+                status = STATUS_DELETE_PENDING;
+            } else {
+                WwanSetClient(in.RxFn, in.RxCtx);
+                outBuf->TxFn     = WwanTxQueue;
+                outBuf->GetCfgFn = WwanGetConfig;
+                info   = sizeof(*outBuf);
+                status = STATUS_SUCCESS;
+            }
         } else {
             status = STATUS_BUFFER_TOO_SMALL;
         }
     } else if (Code == IOCTL_SPES_WWAN_DETACH) {
+        InterlockedExchangePointer(&s_WwanGone, NULL);
         WwanSetClient(NULL, NULL);
         status = STATUS_SUCCESS;
     }
@@ -57,6 +70,7 @@ static VOID WwanCtrlCreate(WDFDRIVER Driver)
     if (g_WwanCtrlDev != NULL) {
         return;
     }
+    InterlockedExchange(&s_WwanClosing, 0);
     init = WdfControlDeviceInitAllocate(Driver, &SDDL_DEVOBJ_SYS_ALL);
     if (init == NULL) {
         WLOG("WwanCtrlCreate: alloc failed\r\n");
@@ -309,6 +323,14 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     UNREFERENCED_PARAMETER(Translated);
     WLOG("ReleaseHardware\r\n");
     SpesShutdownUnregister();
+    InterlockedExchange(&s_WwanClosing, 1);
+    {
+        PFN_SPES_WWAN_GONE gone = (PFN_SPES_WWAN_GONE)InterlockedExchangePointer(&s_WwanGone, NULL);
+        if (gone != NULL) {
+            gone();                                        /* returns when SpesWwan uses nothing of ours any more */
+            WLOG("mobile data bridge released\r\n");
+        }
+    }
     WwanSetClient(NULL, NULL);
     if (g_WwanCtrlDev != NULL) {
         WdfObjectDelete(g_WwanCtrlDev);

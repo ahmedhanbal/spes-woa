@@ -15,7 +15,7 @@
 #include "../spes_wwan_if.h"
 #include "../spes_shutdown.h"
 
-#define SPES_WWAN_VERSION  "v0.5"
+#define SPES_WWAN_VERSION  "v0.6"
 #define SPES_WWAN_TAG      'wWpS'
 #define WWAN_LOG_PATH      SPES_LOG_PATH(L"SpesWwan.log")
 
@@ -57,6 +57,8 @@ static PFILE_OBJECT       g_HostFile;
 static PDEVICE_OBJECT     g_HostDev;
 static SPES_WWAN_ATTACH_OUT g_Host;
 static BOOLEAN            g_Attached;
+static KEVENT             g_HostLock;      /* attach, detach and HostGone, one at a time (PASSIVE_LEVEL) */
+static EX_RUNDOWN_REF     g_HostRef;       /* held around every call into SpesWifi; run down while detached */
 static SPES_WWAN_CONFIG   g_Cfg;
 
 /* ---------------- File log ---------------- */
@@ -460,8 +462,11 @@ static void EvtTxAdvance(NETPACKETQUEUE Queue)
                     } else if (g_Attached && g_Cfg.Up && g_Host.TxFn != NULL &&
                                dstIp != 0xFFFFFFFFu && (ip[16] & 0xF0u) != 0xE0u &&
                                (g_Cfg.MaskIp4 == 0 || (dstIp & ~g_Cfg.MaskIp4) != ~g_Cfg.MaskIp4)) {
-                        g_Host.TxFn(ip, ipLen);
-                        g_TxPkts++;
+                        if (ExAcquireRundownProtection(&g_HostRef)) {
+                            g_Host.TxFn(ip, ipLen);
+                            ExReleaseRundownProtection(&g_HostRef);
+                            g_TxPkts++;
+                        }
                     }
                 }
             }
@@ -568,7 +573,40 @@ static NTSTATUS SendHostIoctl(ULONG Code, PVOID InBuf, ULONG InLen, PVOID OutBuf
     return st;
 }
 
-static VOID TryAttachHost(VOID)
+static VOID HostLock(VOID)
+{
+    KeWaitForSingleObject(&g_HostLock, Executive, KernelMode, FALSE, NULL);
+}
+
+static VOID HostUnlock(VOID)
+{
+    KeSetEvent(&g_HostLock, IO_NO_INCREMENT, FALSE);
+}
+
+/* lock held: no call into SpesWifi is running afterwards, and it can be unloaded */
+static VOID DropHost(VOID)
+{
+    g_Attached = FALSE;
+    ExWaitForRundownProtectionRelease(&g_HostRef);
+    RtlZeroMemory(&g_Host, sizeof(g_Host));
+    if (g_HostFile != NULL) {
+        ObDereferenceObject(g_HostFile);
+        g_HostFile = NULL;
+        g_HostDev  = NULL;
+    }
+}
+
+static VOID OnHostGone(VOID)
+{
+    HostLock();
+    if (g_Attached) {
+        DropHost();
+        WLog("SpesWifi is going away: detached\r\n");
+    }
+    HostUnlock();
+}
+
+static VOID TryAttachHostLocked(VOID)
 {
     UNICODE_STRING name;
     NTSTATUS st;
@@ -585,6 +623,7 @@ static VOID TryAttachHost(VOID)
     }
     inBuf.RxFn  = OnWwanIp4Rx;
     inBuf.RxCtx = NULL;
+    inBuf.HostGoneFn = OnHostGone;
     RtlZeroMemory(&outBuf, sizeof(outBuf));
     st = SendHostIoctl(IOCTL_SPES_WWAN_ATTACH, &inBuf, sizeof(inBuf), &outBuf, sizeof(outBuf));
     if (!NT_SUCCESS(st) || outBuf.TxFn == NULL || outBuf.GetCfgFn == NULL) {
@@ -595,23 +634,28 @@ static VOID TryAttachHost(VOID)
         return;
     }
     g_Host     = outBuf;
+    ExReInitializeRundownProtection(&g_HostRef);
     g_Attached = TRUE;
     WLog("Attached to \\Device\\SpesWwan (TxFn %p, GetCfgFn %p)\r\n", g_Host.TxFn, g_Host.GetCfgFn);
 }
 
+static VOID TryAttachHost(VOID)
+{
+    HostLock();
+    TryAttachHostLocked();
+    HostUnlock();
+}
+
 static VOID DetachHost(VOID)
 {
+    HostLock();
     if (!g_Attached) {
+        HostUnlock();
         return;
     }
     SendHostIoctl(IOCTL_SPES_WWAN_DETACH, NULL, 0, NULL, 0);
-    g_Attached = FALSE;
-    RtlZeroMemory(&g_Host, sizeof(g_Host));
-    if (g_HostFile != NULL) {
-        ObDereferenceObject(g_HostFile);
-        g_HostFile = NULL;
-        g_HostDev  = NULL;
-    }
+    DropHost();
+    HostUnlock();
     WLog("Detached from \\Device\\SpesWwan (tx %u, rx %u, drop %u)\r\n", g_TxPkts, g_RxPkts, g_RxDrop);
 }
 
@@ -674,9 +718,13 @@ static VOID EvtPollWork(WDFWORKITEM WorkItem)
     if (!g_Attached) {
         TryAttachHost();
     }
-    if (g_Attached && g_Host.GetCfgFn != NULL) {
-        ULONG tot;
+    RtlZeroMemory(&cfg, sizeof(cfg));
+    if (ExAcquireRundownProtection(&g_HostRef)) {
         g_Host.GetCfgFn(&cfg);
+        ExReleaseRundownProtection(&g_HostRef);
+    }
+    {                                                      /* detached: cfg.Up is 0, the link goes down */
+        ULONG tot;
         UpdateLinkState(&cfg);
         tot = g_DhcpOffers + g_DhcpAcks + g_ArpReplies;
         if (tot != g_LastStatsLog && tot <= 16) {
@@ -842,6 +890,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS st;
 
     KeInitializeSpinLock(&g_RxLock);
+    KeInitializeEvent(&g_HostLock, SynchronizationEvent, TRUE);
+    ExInitializeRundownProtection(&g_HostRef);
+    ExWaitForRundownProtectionRelease(&g_HostRef);         /* nothing to call until attached */
     LogOpen();
     WLog("\r\n==== SpesWwan " SPES_WWAN_VERSION " ====\r\n");
 

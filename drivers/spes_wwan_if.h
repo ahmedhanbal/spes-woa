@@ -23,9 +23,13 @@ typedef VOID    (*PFN_SPES_WWAN_RX)(PVOID Ctx, const UCHAR *Ip4Pkt, ULONG Len);
 typedef BOOLEAN (*PFN_SPES_WWAN_TX)(const UCHAR *Ip4Pkt, ULONG Len);
 typedef VOID    (*PFN_SPES_WWAN_GETCFG)(SPES_WWAN_CONFIG *OutCfg);
 
+/* SpesWifi is going away: called at PASSIVE_LEVEL, returns after the last use of TxFn/GetCfgFn and of the handle */
+typedef VOID    (*PFN_SPES_WWAN_GONE)(VOID);
+
 typedef struct _SPES_WWAN_ATTACH_IN {
-    PFN_SPES_WWAN_RX RxFn;
-    PVOID            RxCtx;
+    PFN_SPES_WWAN_RX   RxFn;
+    PVOID              RxCtx;
+    PFN_SPES_WWAN_GONE HostGoneFn;
 } SPES_WWAN_ATTACH_IN;
 
 typedef struct _SPES_WWAN_ATTACH_OUT {

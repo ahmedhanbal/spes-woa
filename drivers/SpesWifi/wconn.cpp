@@ -69,6 +69,13 @@ static void EvtDiscTimer(WDFTIMER Timer)
     FinishDisconnect("timeout, no answer from the modem thread");
 }
 
+/* see EvtScanTimerCleanup in wcmd.cpp */
+static void EvtConnTimerCleanup(WDFOBJECT Timer)
+{
+    InterlockedCompareExchangePointer((PVOID volatile *)&s_ConnTimer, nullptr, Timer);
+    InterlockedCompareExchangePointer((PVOID volatile *)&s_DiscTimer, nullptr, Timer);
+}
+
 /* once per device, before the modem thread starts */
 NTSTATUS WifiConnInit(WDFDEVICE Device)
 {
@@ -82,6 +89,7 @@ NTSTATUS WifiConnInit(WDFDEVICE Device)
     }
     WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
     attrs.ParentObject = Device;
+    attrs.EvtCleanupCallback = EvtConnTimerCleanup;
     attrs.ExecutionLevel = WdfExecutionLevelPassive;   /* WiFiCx indications at PASSIVE_LEVEL */
     WDF_TIMER_CONFIG_INIT(&config, EvtConnTimer);
     config.AutomaticSerialization = FALSE;

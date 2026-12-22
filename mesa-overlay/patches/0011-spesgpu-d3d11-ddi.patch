@@ -351,6 +351,142 @@ index b099623..6f00325 100644
  
     u_sampler_view_default_template(&desc,
                                     resource,
+diff --git a/src/gallium/frontends/d3d10umd/ShaderParse.c b/src/gallium/frontends/d3d10umd/ShaderParse.c
+index 5f6f566..86233e9 100644
+--- a/src/gallium/frontends/d3d10umd/ShaderParse.c
++++ b/src/gallium/frontends/d3d10umd/ShaderParse.c
+@@ -216,11 +216,30 @@ parse_operand(const unsigned **curr,
+    (*curr)++;
+ }
+ 
++/* Extended operand words: source modifier and, from the D3D11.1 runtime on, minimum precision (min16float etc). The
++ * precision is a hint, 32 bits are always allowed. Bit 31 of each word says that another one follows. */
++static unsigned
++skip_operand_extensions(const unsigned **curr, bool extended)
++{
++   unsigned modifier = 0;
++
++   while (extended) {
++      const unsigned word = *(*curr)++;
++
++      if (DECODE_D3D10_SB_EXTENDED_OPERAND_TYPE(word) == D3D10_SB_EXTENDED_OPERAND_MODIFIER)
++         modifier = word;
++      extended = (word >> 31) != 0;
++   }
++   return modifier;
++}
++
+ static void
+ parse_relative_operand(const unsigned **curr,
+                        struct Shader_relative_operand *operand)
+ {
+-   assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr));
++   const bool extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(**curr);
++   const bool dim1 = DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_1D;
++
+    assert(DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(**curr) == D3D10_SB_OPERAND_4_COMPONENT);
+    assert(DECODE_D3D10_SB_OPERAND_4_COMPONENT_SELECTION_MODE(**curr) == D3D10_SB_OPERAND_4_COMPONENT_SELECT_1_MODE);
+ 
+@@ -232,13 +251,10 @@ parse_relative_operand(const unsigned **curr,
+    /* Index dimension. */
+    assert(DECODE_D3D10_SB_OPERAND_INDEX_REPRESENTATION(0, **curr) == D3D10_SB_OPERAND_INDEX_IMMEDIATE32);
+ 
+-   if (DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_1D) {
+-      (*curr)++;
+-      operand->index[0].imm = **curr;
+-   } else {
+-      assert(DECODE_D3D10_SB_OPERAND_INDEX_DIMENSION(**curr) == D3D10_SB_OPERAND_INDEX_2D);
+-      (*curr)++;
+-      operand->index[0].imm = **curr;
++   (*curr)++;
++   skip_operand_extensions(curr, extended);
++   operand->index[0].imm = **curr;
++   if (!dim1) {
+       (*curr)++;
+       operand->index[1].imm = **curr;
+ 
+@@ -427,7 +443,7 @@ Shader_parse_opcode(struct Shader_parser *parser,
+    for (i = 0; i < info->num_dst; i++) {
+       D3D10_SB_OPERAND_NUM_COMPONENTS num_components;
+ 
+-      assert(!DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr));
++      const bool extended = DECODE_IS_D3D10_SB_OPERAND_EXTENDED(*curr);
+ 
+       num_components = DECODE_D3D10_SB_OPERAND_NUM_COMPONENTS(*curr);
+       if (num_components == D3D10_SB_OPERAND_4_COMPONENT) {
+@@ -445,6 +461,7 @@ Shader_parse_opcode(struct Shader_parser *parser,
+       }
+ 
+       parse_operand(&curr, &opcode->dst[i].base);
++      skip_operand_extensions(&curr, extended);
+       parse_operand_index(&curr, &opcode->dst[i].base);
+    }
+ 
+@@ -505,25 +522,10 @@ Shader_parse_opcode(struct Shader_parser *parser,
+ 
+       parse_operand(&curr, &opcode->src[i].base);
+ 
+-      opcode->src[i].modifier = D3D10_SB_OPERAND_MODIFIER_NONE;
+-      if (extended) {
+-         /* NOTE: DECODE_IS_D3D10_SB_OPERAND_DOUBLE_EXTENDED is broken.
+-          */
+-         assert(!((*curr & D3D10_SB_OPERAND_DOUBLE_EXTENDED_MASK) >> D3D10_SB_OPERAND_DOUBLE_EXTENDED_SHIFT));
+-
+-         switch (DECODE_D3D10_SB_EXTENDED_OPERAND_TYPE(*curr)) {
+-         case D3D10_SB_EXTENDED_OPERAND_EMPTY:
+-            break;
+-
+-         case D3D10_SB_EXTENDED_OPERAND_MODIFIER:
+-            opcode->src[i].modifier = DECODE_D3D10_SB_OPERAND_MODIFIER(*curr);
+-            break;
+-
+-         default:
+-            assert(0);
+-         }
++      {
++         const unsigned word = skip_operand_extensions(&curr, extended);
+ 
+-         curr++;
++         opcode->src[i].modifier = word ? DECODE_D3D10_SB_OPERAND_MODIFIER(word) : D3D10_SB_OPERAND_MODIFIER_NONE;
+       }
+ 
+       parse_operand_index(&curr, &opcode->src[i].base);
+diff --git a/src/gallium/frontends/d3d10umd/ShaderTGSI.c b/src/gallium/frontends/d3d10umd/ShaderTGSI.c
+index 5bbc5f6..c3ad0b1 100644
+--- a/src/gallium/frontends/d3d10umd/ShaderTGSI.c
++++ b/src/gallium/frontends/d3d10umd/ShaderTGSI.c
+@@ -42,6 +42,8 @@
+ 
+ #include "ShaderDump.h"
+ 
++void SpesWddmLogf(const char *fmt, ...);
++
+ extern bool use_old_tex_ops;
+ 
+ enum dx10_opcode_format {
+@@ -435,6 +437,11 @@ dcl_base_output(struct Shader_xlate *sx,
+    unsigned idx = operand->base.index[0].imm;
+    unsigned i;
+ 
++   if (idx >= SHADER_MAX_OUTPUTS) {
++      SpesWddmLogf("shader: output %u out of range, ignored\n", idx);
++      return;
++   }
++
+    if (!writemask) {
+       sx->outputs[idx].reg[0] = reg;
+       sx->outputs[idx].reg[1] = reg;
+@@ -462,6 +469,10 @@ dcl_base_input(struct Shader_xlate *sx,
+    unsigned writemask =
+       operand->mask >> D3D10_SB_OPERAND_4_COMPONENT_MASK_SHIFT;
+ 
++   if (index >= SHADER_MAX_INPUTS) {
++      SpesWddmLogf("shader: input %u out of range, ignored\n", index);
++      return;
++   }
+    if (sx->inputs[index].declared && !sx->inputs[index].overloaded) {
+       struct ureg_dst temp = ureg_DECL_temporary(sx->ureg);
+ 
 diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
 index 47f56a1..f16d4c7 100644
 --- a/src/gallium/frontends/d3d10umd/State.h
