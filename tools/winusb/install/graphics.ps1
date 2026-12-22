@@ -18,20 +18,37 @@ New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 function Say($t) { Write-Host $t; Add-Content $log "$(Get-Date -f 'HH:mm:ss') $t" }
 
 # pnputil waits for the old driver to stop; an old driver that hangs must not block the rest
-function Pnp([string[]]$a) {
+function Pnp([string[]]$a, $exe = 'pnputil.exe') {
   $o = New-TemporaryFile
-  $p = Start-Process pnputil.exe -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput $o
+  $p = Start-Process $exe -ArgumentList $a -NoNewWindow -PassThru -RedirectStandardOutput $o
   $null = $p.Handle
   $done = $p.WaitForExit(90000)
   Get-Content $o | Where-Object { $_ -match '\S' } | ForEach-Object { Add-Content $log "    $_" }
   Remove-Item $o -ErrorAction SilentlyContinue
   if (-not $done) { Say "  still busy after 90 s, going on: the restart finishes it"; return $false }
-  return $p.ExitCode -in 0, 259, 3010
+  return $p.ExitCode -in 0, 1, 259, 3010   # 1: devcon, restart needed
 }
 
-function DriverOf($service) {   # INF of the driver that runs a device now, or nothing
-  $d = Get-CimInstance Win32_PnPEntity -Filter "Service='$service'" | Select-Object -First 1
-  if ($d) { (Get-PnpDeviceProperty -InstanceId $d.DeviceID -KeyName DEVPKEY_Device_DriverInfPath).Data }
+function Device($service) { Get-CimInstance Win32_PnPEntity -Filter "Service='$service'" | Select-Object -First 1 }
+
+# The file a service runs. The INF name that Windows shows for a device can be older than that, so it is not used here
+function Running($service) {
+  $p = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$service" -ErrorAction SilentlyContinue).ImagePath
+  if ($p) { $p -replace '^\\SystemRoot', $env:SystemRoot -replace '^\\\?\?\\' -replace '^System32', $sys }
+}
+
+function SameFile($a, $b) { $a -and $b -and (Test-Path $a) -and (Test-Path $b) -and (Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash }
+
+function InstallDriver($dir, $name, $hwid) {
+  $ok = Pnp '/add-driver', "`"$dir\$name.inf`"", '/install'
+  if ($hwid -and -not (SameFile (Running $name) "$dir\$name.sys")) {   # Windows kept another version: force this one
+    $ok = Pnp @('update', "`"$dir\$name.inf`"", "`"$hwid`"") $devcon
+  }
+  return $ok -and (SameFile (Running $name) "$dir\$name.sys")
+}
+
+function StoreInfs($name) {   # all versions of one of our drivers that Windows has
+  Get-ChildItem "$env:SystemRoot\INF\oem*.inf" | Where-Object { Select-String -Path $_ -Pattern "^\s*CatalogFile\s*=\s*$name\.cat" -Quiet }
 }
 
 function PutFile($from, $name) {   # a DLL in use can be renamed, not overwritten
@@ -63,12 +80,14 @@ if ($Undo) {
     $k = GpuClassKey
     if ($k) { 'OpenGLDriverName', 'OpenGLVersion', 'OpenGLFlags' | ForEach-Object { Remove-ItemProperty $k -Name $_ -ErrorAction SilentlyContinue } }
   }
+  # from the driver store, not from the devices: without the GPU in the menu its device is not there
+  $devcon = "$bak\devcon.exe"
   foreach ($d in $st.Drivers) {
-    $now = DriverOf $d.Name
-    if ($now -and $now -ne $d.Old -and (Test-Path "$bak\drivers\$($d.Name)")) {
+    $new = @(StoreInfs $d.Name | Where-Object Name -notin $d.Infs)
+    if ($new -and (Test-Path "$bak\drivers\$($d.Name)")) {
       Say "Driver $($d.Name): back to the one before"
-      Pnp '/delete-driver', $now, '/uninstall', '/force' | Out-Null
-      Pnp '/add-driver', "`"$bak\drivers\$($d.Name)\*.inf`"", '/install' | Out-Null
+      foreach ($i in $new) { Pnp '/delete-driver', $i.Name, '/uninstall', '/force' | Out-Null }
+      if (-not (InstallDriver "$bak\drivers\$($d.Name)" $d.Name $(if (Device $d.Name) { $d.HwId }))) { Say '  after the restart' }
     }
   }
   Rename-Item $bak "graphics-backup-undone-$(Get-Date -f yyyyMMdd-HHmmss)"
@@ -80,9 +99,10 @@ Say '==== graphics for all apps'
 foreach ($n in $dlls) { if (-not (Test-Path "$src\files\$n")) { Say "files\$n is missing next to this script, nothing was changed."; exit 1 } }
 if (-not (Test-Path "$src\drivers\SpesGpuW\SpesGpuW.inf")) { Say 'drivers\SpesGpuW is missing next to this script, nothing was changed.'; exit 1 }
 
+$devcon = "$src\drivers\SpesGpuW\devcon.exe"
 $use = @(foreach ($n in $drivers) {
-  $old = DriverOf $n
-  if ($old -and (Test-Path "$src\drivers\$n\$n.inf")) { [pscustomobject]@{ Name = $n; Old = $old } }
+  $dev = Device $n
+  if ($dev -and (Test-Path "$src\drivers\$n\$n.inf")) { [pscustomobject]@{ Name = $n; HwId = $dev.HardwareID[0]; Infs = @((StoreInfs $n).Name) } }
 })
 if ('SpesGpuW' -notin $use.Name) { Say 'The GPU driver is not running (Windows without GPU?), nothing was changed.'; exit 1 }
 
@@ -92,9 +112,14 @@ if (-not (Test-Path "$bak\state.json")) {
   foreach ($n in $dlls) { if (Test-Path "$sys\$n") { Copy-Item "$sys\$n" "$bak\files\" } }
   if (Test-Path $gpu) { reg.exe export 'HKLM\SOFTWARE\Spes\Gpu' "$bak\gpu.reg" /y 2>&1 | Out-Null }
   foreach ($d in $use) {
-    New-Item -ItemType Directory -Force "$bak\drivers\$($d.Name)" | Out-Null
-    if (-not (Pnp '/export-driver', $d.Old, "`"$bak\drivers\$($d.Name)`"")) { Say "Saving driver $($d.Name) failed, nothing was changed."; exit 1 }
+    $run = Running $d.Name
+    $pkg = Get-ChildItem "$sys\DriverStore\FileRepository\$($d.Name).inf_*\$($d.Name).sys" | Where-Object { SameFile $_.FullName $run } | Select-Object -First 1
+    if (-not $pkg) { Say "Saving driver $($d.Name) failed (its package was not found), nothing was changed."; exit 1 }
+    Remove-Item "$bak\drivers\$($d.Name)" -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $pkg.DirectoryName "$bak\drivers\$($d.Name)" -Recurse
+    if (-not (SameFile "$bak\drivers\$($d.Name)\$($d.Name).sys" $run)) { Say "Saving driver $($d.Name) failed, nothing was changed."; exit 1 }
   }
+  Copy-Item $devcon $bak
   $k = GpuClassKey
   $gl = [bool]($k -and (Get-ItemProperty $k -Name OpenGLDriverName -ErrorAction SilentlyContinue))
   @{ OpenGL = $gl; Drivers = $use } | ConvertTo-Json -Depth 4 | Set-Content "$bak\state.json" -Encoding utf8   # last: marks the backup as complete
@@ -117,7 +142,7 @@ foreach ($c in Get-ChildItem "$src\drivers\*\*.cer" | Sort-Object { (Get-FileHas
 $bad = @()
 foreach ($d in $use) {
   Say "Driver $($d.Name)$(if ($d.Name -eq 'SpesGpuW') { ': the screen may go black for a moment' })"
-  if (-not (Pnp '/add-driver', "`"$src\drivers\$($d.Name)\$($d.Name).inf`"", '/install')) { $bad += $d.Name }
+  if (-not (InstallDriver "$src\drivers\$($d.Name)" $d.Name $d.HwId)) { $bad += $d.Name }
 }
 # after the driver: its installation may have made a new key. Windows reads these values only when the adapter starts
 $k = GpuClassKey
