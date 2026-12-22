@@ -84,7 +84,7 @@ index 2669a8b..2a1c1c0 100644
  }
 +#endif
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
-index 73b79fc..52f59b3 100644
+index 73b79fc..a0deec5 100644
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
 @@ -43,6 +43,10 @@
@@ -203,7 +203,18 @@ index 73b79fc..52f59b3 100644
     if (device->master_fd != -1)
        close(device->master_fd);
  
-@@ -2274,7 +2289,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -1419,8 +1434,10 @@ tu_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+       return vk_error(NULL, result);
+    }
+ 
++#ifndef TU_HAS_WDDM
+    instance->vk.physical_devices.try_create_for_drm =
+       tu_physical_device_try_create;
++#endif
+    instance->vk.physical_devices.enumerate = tu_enumerate_devices;
+    instance->vk.physical_devices.destroy = tu_destroy_physical_device;
+ 
+@@ -2274,7 +2291,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
        tu_memory_trace_init(device);
  
     /* kgsl is not a drm device: */
@@ -444,6 +455,71 @@ index db9de56..452cc4f 100644
      defined(VK_USE_PLATFORM_XCB_KHR) || \
      defined(VK_USE_PLATFORM_XLIB_KHR) || \
      defined(VK_USE_PLATFORM_DISPLAY_KHR)
+diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
+index 56f35fc..064ee69 100644
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -14,7 +14,7 @@ if with_platform_android
+   endif
+ else
+   vulkan_icd_symbols = files('vulkan-icd-symbols.txt')
+-  if with_ld_version_script
++  if with_ld_version_script and host_machine.system() != 'windows'
+     vulkan_icd_link_args += ['-Wl,--version-script', join_paths(meson.current_source_dir(), 'vulkan.sym')]
+     vulkan_icd_link_depends += files('vulkan.sym')
+   endif
+diff --git a/src/vulkan/util/vk_dispatch_table_gen.py b/src/vulkan/util/vk_dispatch_table_gen.py
+index 7a3b459..3a2ce94 100644
+--- a/src/vulkan/util/vk_dispatch_table_gen.py
++++ b/src/vulkan/util/vk_dispatch_table_gen.py
+@@ -610,8 +610,7 @@ void vk_${type}_dispatch_table_from_entrypoints(
+         memset(dispatch_table, 0, sizeof(*dispatch_table));
+         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
+ #ifdef _MSC_VER
+-            assert(entry[i] != NULL);
+-            if (vk_function_is_stub(entry[i]))
++            if (entry[i] == NULL || vk_function_is_stub(entry[i]))
+ #else
+             if (entry[i] == NULL)
+ #endif
+@@ -624,8 +623,7 @@ void vk_${type}_dispatch_table_from_entrypoints(
+         for (unsigned i = 0; i < ARRAY_SIZE(${type}_compaction_table); i++) {
+             unsigned disp_index = ${type}_compaction_table[i];
+ #ifdef _MSC_VER
+-            assert(entry[i] != NULL);
+-            if (disp[disp_index] == NULL && !vk_function_is_stub(entry[i]))
++            if (disp[disp_index] == NULL && entry[i] != NULL && !vk_function_is_stub(entry[i]))
+ #else
+             if (disp[disp_index] == NULL)
+ #endif
+diff --git a/src/vulkan/util/vk_entrypoints_gen.py b/src/vulkan/util/vk_entrypoints_gen.py
+index 9dbe00e..0b0c11a 100644
+--- a/src/vulkan/util/vk_entrypoints_gen.py
++++ b/src/vulkan/util/vk_entrypoints_gen.py
+@@ -59,7 +59,11 @@ extern "C" {
+  * On MSVC, weak symbols are not well supported, so we use the functionally
+  * equivalent /alternatename.
+  */
++% if tmpl_prefix:
++#if (!defined(_MSC_VER) || defined(__clang__)) && defined(VK_ENTRY_USE_WEAK)
++% else:
+ #if !defined(_MSC_VER) && defined(VK_ENTRY_USE_WEAK)
++% endif
+ #define VK_ENTRY_WEAK __attribute__ ((weak))
+ #else
+ #define VK_ENTRY_WEAK
+@@ -174,7 +178,11 @@ TEMPLATE_C = Template(COPYRIGHT + """
+ #ifdef ${e.guard}
+     % endif
+     % for p in prefixes:
++% if tmpl_prefix:
++#if defined(_MSC_VER) && !defined(__clang__)
++% else:
+ #ifdef _MSC_VER
++% endif
+ #ifdef _M_IX86
+       % for args_size in [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 60, 104]:
+     #pragma comment(linker, "/alternatename:_${p}_${e.name}@${args_size}=_vk_entrypoint_stub@0")
 diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
 index e614dae..b1ec65e 100644
 --- a/src/vulkan/wsi/wsi_common_win32.cpp
