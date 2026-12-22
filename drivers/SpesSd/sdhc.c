@@ -103,6 +103,19 @@ static VOID SleepMs(ULONG Ms)
     KeDelayExecutionThread(KernelMode, FALSE, &t);
 }
 
+static PEX_TIMER g_Timer;
+
+/* 0.25 ms: KeDelayExecutionThread would take up to 15.6 ms, longer than a whole transfer */
+static VOID Nap(VOID)
+{
+    if (g_Timer == NULL) {
+        KeStallExecutionProcessor(50);
+        return;
+    }
+    ExSetTimer(g_Timer, -2500LL, 0, NULL);
+    KeWaitForSingleObject(g_Timer, Executive, KernelMode, FALSE, NULL);
+}
+
 static ULONGLONG NowMs(VOID) { return KeQueryInterruptTime() / 10000ULL; }
 
 static VOID Reset(ULONG What);
@@ -120,7 +133,7 @@ static BOOLEAN WaitReg(volatile UCHAR *B, ULONG Off, ULONG Mask, ULONG Want, ULO
     ULONGLONG end;
     ULONG i;
 
-    for (i = 0; i < 2000; i++) {
+    for (i = 0; i < 200; i++) {
         if ((Rd(B, Off) & Mask) == Want) {
             return TRUE;
         }
@@ -131,7 +144,7 @@ static BOOLEAN WaitReg(volatile UCHAR *B, ULONG Off, ULONG Mask, ULONG Want, ULO
         if ((Rd(B, Off) & Mask) == Want) {
             return TRUE;
         }
-        SleepMs(1);
+        Nap();
     }
     return (Rd(B, Off) & Mask) == Want;
 }
@@ -140,6 +153,9 @@ NTSTATUS SdhcMap(VOID)
 {
     ULONG v;
 
+    if (g_Timer == NULL) {
+        g_Timer = ExAllocateTimer(NULL, NULL, EX_TIMER_HIGH_RESOLUTION);
+    }
     g_Gcc = Map(GCC_SDCC2_PA);
     g_Pads = Map(TLMM_SDC2_PA);
     g_Cd = Map(TLMM_CD_PA);
@@ -191,6 +207,10 @@ VOID SdhcUnmap(VOID)
         MmFreeContiguousMemorySpecifyCache(g_Dma, DMA_BYTES + PAGE_SIZE, MmNonCached);
         g_Dma = NULL;
     }
+    if (g_Timer != NULL) {
+        ExDeleteTimer(g_Timer, TRUE, TRUE, NULL);
+        g_Timer = NULL;
+    }
     if (g_Gcc != NULL)  { MmUnmapIoSpace((PVOID)g_Gcc, PAGE_SIZE);  g_Gcc = NULL; }
     if (g_Pads != NULL) { MmUnmapIoSpace((PVOID)g_Pads, PAGE_SIZE); g_Pads = NULL; }
     if (g_Cd != NULL)   { MmUnmapIoSpace((PVOID)g_Cd, PAGE_SIZE);   g_Cd = NULL; }
@@ -232,7 +252,7 @@ static BOOLEAN PowerWait(ULONG Want, ULONG Ms)
         if (PowerAck() & Want) {
             return TRUE;
         }
-        SleepMs(1);
+        Nap();
     } while (NowMs() < end);
     return FALSE;
 }
@@ -311,10 +331,10 @@ static NTSTATUS Command(ULONG Op, ULONG Arg, ULONG Flags, ULONG Mode, ULONG *Res
             if (NowMs() > end) {
                 break;
             }
-            if (++n < 2000) {
+            if (++n < 200) {
                 KeStallExecutionProcessor(1);
             } else {
-                SleepMs(1);
+                Nap();
             }
         }
     }
@@ -357,13 +377,13 @@ static BOOLEAN WaitBuffer(ULONG Bit, ULONG Ms)
         if (Rd(g_Hc, R_STATE) & Bit) {
             return TRUE;
         }
-        if (++n < 5000) {
+        if (++n < 60) {
             KeStallExecutionProcessor(1);
         } else {
             if (NowMs() > end) {
                 return FALSE;
             }
-            SleepMs(1);
+            Nap();
         }
     }
 }
@@ -425,12 +445,12 @@ static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *B
         ULONGLONG end = NowMs() + 2000;
         ULONG n = 0;
         while (((v = Rd(g_Hc, R_INT)) & (INT_XFER | INT_ERR)) == 0) {
-            if (++n < 5000) {
+            if (++n < 60) {
                 KeStallExecutionProcessor(1);
             } else if (NowMs() > end) {
                 goto fail;
             } else {
-                SleepMs(1);
+                Nap();
             }
         }
         if (v & INT_ERR) {
@@ -472,7 +492,7 @@ static NTSTATUS CardReady(SD_CARD *Card, ULONG Ms)
         if (NowMs() > end) {
             return STATUS_IO_TIMEOUT;
         }
-        SleepMs(1);
+        Nap();
     }
 }
 
