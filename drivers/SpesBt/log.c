@@ -7,6 +7,7 @@
 static HANDLE  g_LogFile;
 static KMUTEX  g_LogLock;
 static BOOLEAN g_LogInit;
+volatile LONG  g_BtSystemDown;
 
 VOID LogOpen(VOID)
 {
@@ -61,7 +62,8 @@ VOID LogPrint(PCSTR Fmt, ...)
     RtlStringCbLengthA(line, sizeof(line), &len);
 
     DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL, "SpesBt: %s", line);
-    if (!g_LogInit || KeGetCurrentIrql() != PASSIVE_LEVEL) {
+    /* a write after the file systems went down may never return */
+    if (!g_LogInit || g_BtSystemDown || KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return;
     }
     KeWaitForSingleObject(&g_LogLock, Executive, KernelMode, FALSE, NULL);

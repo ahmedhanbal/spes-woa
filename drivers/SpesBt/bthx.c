@@ -50,6 +50,66 @@ static VOID CompleteReadRequest(WDFREQUEST Req, UCHAR Type, const UCHAR *Data, U
     WdfRequestCompleteWithInformation(Req, STATUS_SUCCESS, need);
 }
 
+/*
+ * BTHport waits for the event of every HCI command, for minutes when the controller is silent. A power-down then
+ * ends in bugcheck 0x9F (BthMini holds the power IRP). So every command gets an answer: the controller's own, or
+ * after a timeout a Command Status event "Hardware Failure" from here.
+ */
+#define HCI_EVT_CMD_COMPLETE    0x0E
+#define HCI_EVT_CMD_STATUS      0x0F
+#define HCI_ERR_HW_FAILURE      0x03
+
+static VOID CmdSent(PDEVICE_CONTEXT Ctx, USHORT Opcode)
+{
+    ULONG i;
+
+    if (Opcode == 0 || Opcode == 0x0C35) {      /* Host_Number_Of_Completed_Packets has no answer */
+        return;
+    }
+    WdfSpinLockAcquire(Ctx->RxLock);
+    for (i = 0; i < BT_CMD_SLOTS; i++) {
+        if (Ctx->Cmd[i].Opcode == 0) {
+            Ctx->Cmd[i].Opcode = Opcode;
+            Ctx->Cmd[i].Sent = KeQueryInterruptTime();
+            break;
+        }
+    }
+    WdfSpinLockRelease(Ctx->RxLock);
+}
+
+/* FALSE: a late answer to a command that was already answered here */
+static BOOLEAN CmdAnswered(PDEVICE_CONTEXT Ctx, const UCHAR *Evt, ULONG Len)
+{
+    USHORT op;
+    ULONG i;
+    BOOLEAN ok = FALSE;
+
+    if (Len >= 5 && Evt[0] == HCI_EVT_CMD_COMPLETE) {
+        op = (USHORT)(Evt[3] | (Evt[4] << 8));
+    } else if (Len >= 6 && Evt[0] == HCI_EVT_CMD_STATUS) {
+        op = (USHORT)(Evt[4] | (Evt[5] << 8));
+    } else {
+        return TRUE;
+    }
+    if (op == 0) {
+        return TRUE;
+    }
+    WdfSpinLockAcquire(Ctx->RxLock);
+    for (i = 0; i < BT_CMD_SLOTS; i++) {
+        if (Ctx->Cmd[i].Opcode == op) {
+            Ctx->Cmd[i].Opcode = 0;
+            Ctx->CmdLost = 0;
+            ok = TRUE;
+            break;
+        }
+    }
+    if (Ctx->CntCmdLost == 0) {
+        ok = TRUE;
+    }
+    WdfSpinLockRelease(Ctx->RxLock);
+    return ok;
+}
+
 /* Dispatch a fully-assembled H4 Event or ACL packet to a waiting READ_HCI request or queue */
 static VOID BthxDeliverPacket(PDEVICE_CONTEXT Ctx, UCHAR Type, const UCHAR *Data, ULONG Len)
 {
@@ -79,6 +139,39 @@ static VOID BthxDeliverPacket(PDEVICE_CONTEXT Ctx, UCHAR Type, const UCHAR *Data
 }
 
 /* ---- H4 Byte Stream Parser --------------------------------------------- */
+
+/* RX thread: answer commands the controller left unanswered */
+static VOID CmdCheckTimeouts(PDEVICE_CONTEXT Ctx)
+{
+    ULONG i;
+
+    for (i = 0; i < BT_CMD_SLOTS; i++) {
+        UCHAR evt[6] = { HCI_EVT_CMD_STATUS, 4, HCI_ERR_HW_FAILURE, 1, 0, 0 };
+        USHORT op = 0;
+        BOOLEAN down = g_BtSystemDown != 0;
+
+        WdfSpinLockAcquire(Ctx->RxLock);
+        if (Ctx->Cmd[i].Opcode != 0 &&
+            (down || KeQueryInterruptTime() - Ctx->Cmd[i].Sent >
+                         (Ctx->CmdLost >= BT_CMD_LOST_DEAD ? 100ULL : BT_CMD_TIMEOUT_MS) * 10000ULL)) {
+            op = Ctx->Cmd[i].Opcode;
+            Ctx->Cmd[i].Opcode = 0;
+            Ctx->CmdLost++;
+            Ctx->CntCmdLost++;
+        }
+        WdfSpinLockRelease(Ctx->RxLock);
+        if (op == 0) {
+            continue;
+        }
+        if (Ctx->CntCmdLost <= 20) {
+            LogPrint("BTHX: no answer to HCI command %04x (cmd=%u evt=%u lost=%u)\n",
+                     op, Ctx->CntCmdTx, Ctx->CntEvtRx, Ctx->CntCmdLost);
+        }
+        evt[4] = (UCHAR)op;
+        evt[5] = (UCHAR)(op >> 8);
+        BthxDeliverPacket(Ctx, HciPacketEvent, evt, sizeof(evt));
+    }
+}
 
 static VOID H4FeedBytes(PDEVICE_CONTEXT Ctx, const UCHAR *Bytes, ULONG Count)
 {
@@ -144,7 +237,9 @@ static VOID H4FeedBytes(PDEVICE_CONTEXT Ctx, const UCHAR *Bytes, ULONG Count)
         }
 
         if (p->State == H4_READ_PAYLOAD && p->Pos == p->Expected) {
-            BthxDeliverPacket(Ctx, p->Type, p->Buf, p->Pos);
+            if (p->Type != HciPacketEvent || CmdAnswered(Ctx, p->Buf, p->Pos)) {
+                BthxDeliverPacket(Ctx, p->Type, p->Buf, p->Pos);
+            }
             p->State = H4_WAIT_TYPE;
         }
     }
@@ -202,7 +297,8 @@ static VOID BthxRxThreadProc(PVOID StartContext)
         ULONG n;
         BthxDrainOneQueue(ctx, HciPacketEvent);
         BthxDrainOneQueue(ctx, HciPacketAclData);
-        n = UartReadPoll(&ctx->Uart, buf, sizeof(buf));
+        CmdCheckTimeouts(ctx);
+        n = g_BtSystemDown ? 0 : UartReadPoll(&ctx->Uart, buf, sizeof(buf));
         if (n > 0) {
             H4FeedBytes(ctx, buf, n);
             continue;
@@ -377,6 +473,14 @@ VOID BthxEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
                     ctx->CntCmdTx++;
                 } else {
                     ctx->CntAclTx++;
+                }
+                if (hci->Type == HciPacketCommand && hci->DataLen >= 2) {
+                    CmdSent(ctx, (USHORT)(hci->Data[0] | (hci->Data[1] << 8)));
+                }
+                if (g_BtSystemDown) {       /* CmdCheckTimeouts answers */
+                    *(PULONG)outBuf = hci->DataLen;
+                    WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(ULONG));
+                    return;
                 }
                 /* H4 wire layout is literally [hci->Type, hci->Data[0..DataLen-1]]! */
                 KeWaitForSingleObject(&ctx->TxMutex, Executive, KernelMode, FALSE, NULL);

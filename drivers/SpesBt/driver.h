@@ -14,6 +14,9 @@
 #define BT_MAX_PKT_SIZE          (4 + BT_MAX_ACL_SIZE)
 #define BT_RX_RING_SLOTS         64
 #define BT_H4_BUF_SIZE           (BT_MAX_PKT_SIZE + 8)
+#define BT_CMD_SLOTS             8       /* HCI commands waiting for their event */
+#define BT_CMD_TIMEOUT_MS        3000
+#define BT_CMD_LOST_DEAD         3       /* so many lost commands in a row: the chip is gone */
 
 typedef struct _MMIO_RANGE {
     PHYSICAL_ADDRESS Pa;
@@ -108,6 +111,14 @@ typedef struct _DEVICE_CONTEXT {
     KEVENT           RxKickEvent;
     volatile LONG    Stopping;
 
+    /* HCI commands the controller has not answered yet (RxLock) */
+    struct {
+        USHORT       Opcode;         /* 0 = free */
+        ULONGLONG    Sent;           /* KeQueryInterruptTime */
+    }                Cmd[BT_CMD_SLOTS];
+    ULONG            CmdLost;        /* in a row */
+    ULONG            CntCmdLost;
+
     /* Stats */
     ULONG            CntCmdTx;
     ULONG            CntAclTx;
@@ -138,6 +149,7 @@ static __inline VOID MmioWrite32(PMMIO_RANGE R, ULONG Off, ULONG Val)
 /* log.c */
 VOID LogOpen(VOID);
 VOID LogClose(VOID);
+extern volatile LONG g_BtSystemDown;      /* the system shuts down: no log file, no chip access */
 VOID LogPrint(PCSTR Fmt, ...);
 BOOLEAN BtFileExists(PCWSTR NtPath);
 NTSTATUS BtReadWholeFile(PCWSTR NtPath, PUCHAR *OutBuf, PULONG OutSize);

@@ -5,6 +5,7 @@
  * for Windows' inbox Bluetooth stack (bthmini.sys + bthport.sys).
  */
 #include "driver.h"
+#include "../spes_shutdown.h"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_UNLOAD SpesBtEvtDriverUnload;
@@ -15,7 +16,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBt v0.7 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport, async RX drain) ====\n");
+    LogPrint("==== SpesBt v0.8 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport, async RX drain) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesBtEvtDeviceAdd);
     config.EvtDriverUnload = SpesBtEvtDriverUnload;
@@ -32,6 +33,13 @@ static VOID SpesBtEvtDriverUnload(WDFDRIVER Driver)
     UNREFERENCED_PARAMETER(Driver);
     LogPrint("unload\n");
     LogClose();
+}
+
+/* IRP_MJ_SHUTDOWN, before the device power IRPs: from here on HCI commands are answered without the chip */
+static VOID OnSystemShutdown(VOID)
+{
+    LogPrint("system shutdown: HCI commands are answered by the driver from now on\n");
+    InterlockedExchange(&g_BtSystemDown, 1);
 }
 
 NTSTATUS SpesBtEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
@@ -76,6 +84,7 @@ NTSTATUS SpesBtEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLI
     UNREFERENCED_PARAMETER(Raw);
     UNREFERENCED_PARAMETER(Translated);
 
+    LogPrint("shutdown notification: %08x\n", SpesShutdownRegister(WdfDeviceGetDriver(Device), OnSystemShutdown));
     status = UartInit(&ctx->Uart);
     LogPrint("UartInit: %08x\n", status);
     if (!NT_SUCCESS(status)) {
@@ -111,6 +120,7 @@ NTSTATUS SpesBtEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 
     UNREFERENCED_PARAMETER(Translated);
     LogPrint("ReleaseHardware\n");
+    SpesShutdownUnregister();
     BthxStopRxThread(ctx);
     UartDeinit(&ctx->Uart);
     BthxFreeQueues(ctx);
