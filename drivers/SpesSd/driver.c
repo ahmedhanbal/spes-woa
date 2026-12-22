@@ -30,6 +30,7 @@ typedef struct _ADAPTER {
 } ADAPTER;
 
 DRIVER_INITIALIZE DriverEntry;
+NTSYSAPI NTSTATUS NTAPI ZwWaitForSingleObject(_In_ HANDLE Handle, _In_ BOOLEAN Alertable, _In_opt_ PLARGE_INTEGER Timeout);   /* ntifs.h */
 volatile LONG g_SdQuiet;
 
 /* ---- log ------------------------------------------------------------------- */
