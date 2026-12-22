@@ -82,7 +82,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out\SpesControl | Out-Null
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /win32manifest:tools\control\app.manifest /r:System.Management.dll /out:out\SpesControl\SpesControl.exe tools\control\SpesControl.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /win32manifest:tools\control\app.manifest /win32icon:tools\control\SpesControl.ico /r:System.Management.dll /out:out\SpesControl\SpesControl.exe tools\control\SpesControl.cs
           if ($LASTEXITCODE) { throw "SpesControl build failed" }
           Copy-Item tools\winusb\install\14-control.cmd, tools\winusb\install\undo-control.cmd out\SpesControl
 

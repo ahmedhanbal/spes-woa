@@ -261,7 +261,7 @@ class MainForm : Form {
 
   public MainForm() {
     Text = "Spes Control"; BackColor = Look.Back; Font = Look.Font(15); AutoScaleMode = AutoScaleMode.None; KeyPreview = true;
-    Icon = MakeIcon();
+    Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     var area = Screen.PrimaryScreen.WorkingArea;
     ClientSize = new Size(Math.Min(Look.S(460), area.Width), Math.Min(Look.S(800), area.Height - Look.S(40)));
     StartPosition = FormStartPosition.CenterScreen; MinimumSize = new Size(Look.S(300), Look.S(300));
@@ -349,17 +349,6 @@ class MainForm : Form {
     cards[tab].Location = new Point((full - w) / 2 + at.X, at.Y);
     scroll.AutoScrollMinSize = new Size(0, h + gap);
     scroll.ResumeLayout();
-  }
-
-  static Icon MakeIcon() {
-    using (var b = new Bitmap(32, 32)) {
-      using (var g = Graphics.FromImage(b)) {
-        g.SmoothingMode = SmoothingMode.AntiAlias; Look.Fill(g, new RectangleF(1, 1, 30, 30), 7, Look.Accent);
-        using (var p = new Pen(Color.White, 3)) { g.DrawLine(p, 8, 11, 24, 11); g.DrawLine(p, 8, 21, 24, 21); }
-        g.FillEllipse(Brushes.White, 15, 6, 10, 10); g.FillEllipse(Brushes.White, 7, 16, 10, 10);
-      }
-      return Icon.FromHandle(b.GetHicon());
-    }
   }
 
   // ---- helpers around the other tools
