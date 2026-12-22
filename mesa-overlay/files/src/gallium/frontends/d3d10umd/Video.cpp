@@ -1106,7 +1106,7 @@ ProcessorBlt(D3D10DDI_HDEVICE hDevice, D3D11_1DDI_HVIDEOPROCESSOR hProc, D3D11_1
       u_upload_data(pipe->stream_uploader, 0, sizeof quad, 16, quad, &offset, &vb);
       u_upload_unmap(pipe->stream_uploader);
       if (vb)
-         util_draw_vertex_buffer(pipe, cso, vb, 0, offset, MESA_PRIM_TRIANGLE_STRIP, 4, 2);
+         util_draw_vertex_buffer(pipe, cso, vb, offset, false, MESA_PRIM_TRIANGLE_STRIP, 4, 2);
       pipe_resource_reference(&vb, NULL);
       pipe_sampler_view_reference(&views[0], NULL);
       pipe_sampler_view_reference(&views[1], NULL);

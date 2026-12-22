@@ -71,6 +71,10 @@ jobs:
           if ($LASTEXITCODE) { throw "glinfo build failed" }
           cl /nologo /O2 /W3 /EHsc tools\gputest\vidtest.cpp /Fe:out\tgputest\vidtest.exe d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib
           if ($LASTEXITCODE) { throw "vidtest build failed" }
+          cl /nologo /O2 /W3 /EHsc tools\gputest\minprec.cpp /Fe:out\tgputest\minprec.exe d3d11.lib d3dcompiler.lib
+          if ($LASTEXITCODE) { throw "minprec build failed" }
+          cl /nologo /O2 /W3 /EHsc tools\gputest\cbtest.cpp /Fe:out\tgputest\cbtest.exe d3d11.lib d3dcompiler.lib
+          if ($LASTEXITCODE) { throw "cbtest build failed" }
 
       - name: Build SpesControl (control app, .NET Framework)
         shell: pwsh

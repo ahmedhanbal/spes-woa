@@ -83,14 +83,21 @@ static int save(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Texture2D *fr
     fwrite(&fh, sizeof fh, 1, f);
     fwrite(&ih, sizeof ih, 1, f);
     unsigned long long sum = 0;
+    UINT same = 0, seen = 0;
+    const DWORD ref = *(const DWORD *)((const BYTE *)m.pData + (size_t)(h / 2) * m.RowPitch + (size_t)(w * 3 / 4) * 4) & 0xffffff;
     for (UINT y = 0; y < h; y++) {
         const BYTE *p = (const BYTE *)m.pData + (size_t)y * m.RowPitch;
         fwrite(p, 4, w, f);
-        for (UINT x = 0; x < w * 4; x += 64) sum += p[x];
+        for (UINT x = 0; x < w * 4; x += 64) {
+            sum += p[x];
+            same += (*(const DWORD *)(p + x) & 0xffffff) == ref;
+            seen++;
+        }
     }
     fclose(f);
     ctx->Unmap(st.Get(), 0);
     printf("saved %s (%ux%u, average blue %llu)\n", path, w, h, sum / ((unsigned long long)h * ((w * 4 + 63) / 64)));
+    if (same > seen / 2) { printf("WRONG: %u%% of the picture is one flat colour\n", same * 100 / seen); return 1; }
     return 0;
 }
 

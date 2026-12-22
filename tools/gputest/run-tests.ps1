@@ -21,6 +21,8 @@ function Run($name, $exe, $arguments) {
 Run 'opengl' 'glinfo.exe'
 Run 'vulkan' 'vktest.exe'
 Run 'd3d11' 'd3dtest.exe'
+Run 'minprec' 'minprec.exe'
+Run 'cbtest' 'cbtest.exe'
 Run 'video-profiles' 'vidtest.exe'
 if ($Video) { Run 'video-decode' 'vidtest.exe' @("`"$Video`"", "`"$r\frame.bmp`"") } else { 'video-decode: no mp4 found' | Add-Content "$r\summary.txt" }
 # display driver resets and bugchecks since the start of the tests

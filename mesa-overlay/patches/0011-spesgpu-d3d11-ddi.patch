@@ -1,3 +1,30 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index a0deec5..ec8bb9d 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -110,6 +110,9 @@ static const struct vk_instance_extension_table tu_instance_extensions_supported
+ #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+    .KHR_wayland_surface                 = true,
+ #endif
++#ifdef VK_USE_PLATFORM_WIN32_KHR
++   .KHR_win32_surface                   = true,
++#endif
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+    .KHR_xcb_surface                     = true,
+ #endif
+diff --git a/src/gallium/auxiliary/nir/tgsi_to_nir.c b/src/gallium/auxiliary/nir/tgsi_to_nir.c
+index 1c80a3e..a49d280 100644
+--- a/src/gallium/auxiliary/nir/tgsi_to_nir.c
++++ b/src/gallium/auxiliary/nir/tgsi_to_nir.c
+@@ -280,7 +280,7 @@ ttn_emit_declaration(struct ttn_compile *c)
+          b->shader->info.num_ubos =
+             MAX2(b->shader->info.num_ubos, decl->Dim.Index2D);
+          c->ubo_sizes[decl->Dim.Index2D] =
+-            MAX2(c->ubo_sizes[decl->Dim.Index2D], decl->Range.Last * 16);
++            MAX2(c->ubo_sizes[decl->Dim.Index2D], (decl->Range.Last + 1) * 16);
+          return;
+       }
+ 
 diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
 index efc0915..eb13b05 100644
 --- a/src/gallium/frontends/d3d10umd/Adapter.cpp
