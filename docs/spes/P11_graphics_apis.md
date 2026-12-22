@@ -124,6 +124,9 @@ Registry values in `HKLM\SOFTWARE\Spes\Gpu` (read when a process starts):
   between processes, hidden VP9 frames show the picture before them if an app displays them later. HEVC stays with
   `SpesVenusMft.dll`: DXVA does not hand over the reference picture sets that Venus needs.
 - **Shutdown.** Driver threads stop at the shutdown notification and power-down waits are bounded. Meant against
-  `DRIVER_POWER_STATE_FAILURE` (0x9F); which driver caused it is not proven.
+  `DRIVER_POWER_STATE_FAILURE` (0x9F). The dump of 2026-12-22 names the Bluetooth stack, not graphics: see HANDOFF.md, chapter 17.
 
-Tests: `glinfo.exe`, `vktest.exe`, `d3dtest.exe`, `vidtest.exe [in.mp4 out.bmp]`.
+**Tried on the phone 2026-12-22 [measured]:** all of `run-tests.ps1` passes (OpenGL, Vulkan with a window, D3D11, `minprec`, `cbtest`,
+video), the desktop and the Store Media Player run on the GPU driver.
+
+Tests: `glinfo.exe`, `vktest.exe`, `d3dtest.exe`, `minprec.exe`, `cbtest.exe`, `vidtest.exe [in.mp4 out.bmp]`.

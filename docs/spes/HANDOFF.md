@@ -290,6 +290,13 @@ Storage and boot:
       desync H4.
   - Verified live: Classic + BLE scanning (`OPPO A12` + 600+ BLE advertisements, 0 errors/stray bytes), pairing/connecting to Windows PC,
     and OBEX Bluetooth File Transfer (`fsquirt.exe`) received cleanly on the phone.
+- **Restart hang and bugcheck 0x9F [measured 2026-12-22, kernel dump]:** the power IRP was held by `BthMini` above `SpesBt`, while
+  `BTHport` waited for the events of HCI commands the chip no longer answered (56 commands, 34 events). `SpesBt` v0.8 answers such
+  commands itself ("Hardware Failure" after 3 s, at once when the system shuts down). Three restarts in a row without a hang.
+- **Open [measured]:** about 30 s after the start the chip stops answering, with a burst of `0x00` on the UART, at the first
+  `Create_Connection` (0x0405) of Windows to a paired device. Cause [unknown]; Bluetooth is dead until the driver starts again.
+- The phone has no clock while it restarts: Windows goes on from the last saved time, so event log times say nothing about how
+  long a restart took. Time it from another PC.
 
 
 ## 18. Standard Windows Paths & Registry Configuration [measured 2026-12-16]
