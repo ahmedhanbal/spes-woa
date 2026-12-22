@@ -8,6 +8,7 @@
 #include "../SpesAudio/taudio_ioctl.h"
 
 static HANDLE  g_Ta;
+static volatile LONG g_TaDown;
 static KMUTEX  g_TaLock;
 static BOOLEAN g_TaInit;
 static ULONG   g_Token = 0x5000;
@@ -20,6 +21,9 @@ static NTSTATUS TaIoctl(ULONG Code, PVOID In, ULONG InLen, PVOID Out, ULONG OutL
     IO_STATUS_BLOCK iosb;
     NTSTATUS status;
 
+    if (g_TaDown) {
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (g_Ta == NULL) {
         InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
         status = ZwCreateFile(&g_Ta, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, NULL, 0,
@@ -48,6 +52,12 @@ static VOID Lock(VOID)
 static VOID Unlock(VOID)
 {
     KeReleaseMutex(&g_TaLock, FALSE);
+}
+
+/* system shutdown: every later call fails at once instead of waiting for SpesAudio */
+VOID TaDown(VOID)
+{
+    InterlockedExchange(&g_TaDown, 1);
 }
 
 VOID TaClose(VOID)

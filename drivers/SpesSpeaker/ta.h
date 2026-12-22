@@ -3,6 +3,7 @@
 
 BOOLEAN  TaAdspReady(VOID);
 VOID     TaClose(VOID);
+VOID     TaDown(VOID);
 NTSTATUS TaWr(ULONGLONG Pa, ULONG Value);
 ULONG    TaRd(ULONGLONG Pa);
 NTSTATUS TaI2cWrite(UCHAR Addr, UCHAR Reg, UCHAR Value);

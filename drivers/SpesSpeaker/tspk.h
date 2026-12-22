@@ -18,7 +18,7 @@
 #include <acx.h>
 #include "../spes_cfg.h"
 
-#define TSPK_VERSION   "v1.8.2 (spes: APR, aw87559, dual-mic NR, headphones, headset mic)"
+#define TSPK_VERSION   "v1.8.3 (spes: APR, aw87559, dual-mic NR, headphones, headset mic)"
 #define TSPK_TAG       'kpsT'
 
 /* ---- log.c ---- */

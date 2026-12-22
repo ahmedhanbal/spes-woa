@@ -11,13 +11,17 @@
 #include <wdf.h>
 #include "Modem.h"
 
-#define SPES_MODEM_VERSION "v0.14"
+#define SPES_MODEM_VERSION "v0.15"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpesEvtDeviceAdd;
 static EVT_WDF_DRIVER_UNLOAD SpesEvtDriverUnload;
 static EVT_WDF_DEVICE_D0_ENTRY SpesEvtD0Entry;
 static EVT_WDF_DEVICE_D0_EXIT SpesEvtD0Exit;
+static EVT_WDF_DEVICE_RELEASE_HARDWARE SpesEvtReleaseHardware;
+static VOID OnSystemShutdown(VOID);
+
+#include "../spes_shutdown.h"
 
 static PKTHREAD g_Thread;
 static BOOLEAN  g_Started;
@@ -79,9 +83,13 @@ static NTSTATUS SpesEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDeviceD0Entry = SpesEvtD0Entry;
     pnp.EvtDeviceD0Exit = SpesEvtD0Exit;
+    pnp.EvtDeviceReleaseHardware = SpesEvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
     status = WdfDeviceCreate(&DeviceInit, WDF_NO_OBJECT_ATTRIBUTES, &device);
     LogPrint("WdfDeviceCreate: %08x\r\n", status);
+    if (NT_SUCCESS(status)) {
+        LogPrint("shutdown notification: %08x\r\n", SpesShutdownRegister(Driver, OnSystemShutdown));
+    }
     return status;
 }
 
@@ -107,15 +115,38 @@ static NTSTATUS SpesEvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previous
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS SpesEvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
+static VOID ThreadStop(VOID)
 {
-    UNREFERENCED_PARAMETER(Device);
-    LogPrint("D0Exit target=%u\r\n", (ULONG)TargetState);
-    if (g_Thread != NULL) {
-        gModemStop = TRUE;
-        KeWaitForSingleObject(g_Thread, Executive, KernelMode, FALSE, NULL);
+    gModemStop = TRUE;
+    if (g_Thread != NULL && SpesWaitThread(g_Thread, 5000)) {
         ObDereferenceObject(g_Thread);
         g_Thread = NULL;
     }
+}
+
+/* IRP_MJ_SHUTDOWN: the disk still works, the device power IRPs come later */
+static VOID OnSystemShutdown(VOID)
+{
+    LogPrint("system shutdown: stopping\r\n");
+    ThreadStop();
+    LogPrint("system shutdown: thread %s\r\n", g_Thread == NULL ? "ended" : "STILL RUNNING after 5 s");
+}
+
+static NTSTATUS SpesEvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
+{
+    if (WdfDeviceGetSystemPowerAction(Device) != PowerActionNone) {
+        InterlockedExchange(&g_SpesSystemDown, 1);     /* no log here: the file systems are gone */
+    } else {
+        LogPrint("D0Exit target=%u\r\n", (ULONG)TargetState);
+    }
+    ThreadStop();
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS SpesEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Translated);
+    SpesShutdownUnregister();
     return STATUS_SUCCESS;
 }

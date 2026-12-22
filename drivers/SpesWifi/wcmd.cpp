@@ -169,6 +169,13 @@ static void FinishScan(NTSTATUS Status, const char *Why)
     SendM4(&hdr, WDI_INDICATION_SCAN_COMPLETE, Status);
 }
 
+/* modem thread ended: no scan can complete any more */
+void WifiScanAbort(void)
+{
+    LockInit();
+    FinishScan(STATUS_DEVICE_NOT_READY, "modem not running");
+}
+
 static void EvtScanTimer(WDFTIMER Timer)
 {
     UNREFERENCED_PARAMETER(Timer);
@@ -275,6 +282,10 @@ static void OnScan(WIFIREQUEST Request, const WDI_MESSAGE_HEADER *Hdr, const UCH
         return;
     }
     CompleteM3(Request, STATUS_SUCCESS);
+    if (WifiModemIsGone()) {
+        WifiScanAbort();
+        return;
+    }
     ScanTimerCreate();
     if (s_ScanTimer != nullptr) {
         WdfTimerStart(s_ScanTimer, WDF_REL_TIMEOUT_IN_MS(SCAN_TIMEOUT_MS));

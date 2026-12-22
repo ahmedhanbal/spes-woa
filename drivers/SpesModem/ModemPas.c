@@ -378,7 +378,7 @@ STATIC VOID ModemWatch(UINTN Seconds, EFI_FILE_PROTOCOL *Root)
     Smp2pDump ("apps->modem (428)", out);
   }
 
-  for (t = 0; t <= Seconds * 4; t++) {
+  for (t = 0; t <= Seconds * 4 && !gModemStop; t++) {
     wdog = (MmioRead32 (gGicdVa + 0x200 + (MSS_WDOG_INTID / 32) * 4) >> (MSS_WDOG_INTID % 32)) & 1;
     if (wdog != lastWdog) {
       Out ("  t=%lu.%02us modem wdog SPI pending=%u\r\n", (UINT64)(t / 4), (UINT32)(t % 4) * 25, wdog);

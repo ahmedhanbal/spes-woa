@@ -24,10 +24,11 @@
  * file is absent (v0.1 then only logs the DSI registers). Log: C:\SpesBacklight.log.
  */
 #include "driver.h"
+#include "../spes_power.h"
 #include "../spes_cfg.h"
 #define BL_PARAMS SPES_SVC_PARAMS(L"SpesBacklight")
 
-#define SPES_BL_VERSION    "v0.4"
+#define SPES_BL_VERSION    "v0.5"
 
 #define DSI0_PA             0x05E94000ULL
 #define DSI0_SIZE           0x400
@@ -404,7 +405,7 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
     UNREFERENCED_PARAMETER(TargetState);
     if (ctx->Thread != NULL) {
         KeSetEvent(&ctx->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        SpesStopWait(Device, ctx->Thread);
         ObDereferenceObject(ctx->Thread);
         ctx->Thread = NULL;
     }

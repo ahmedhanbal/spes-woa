@@ -10,6 +10,7 @@
  * 5000 mAh battery.
  */
 #include "driver.h"
+#include "../spes_power.h"
 
 #define FG77_ADDR           0x36
 #define FG77_STATUS         0x00
@@ -241,7 +242,7 @@ VOID BattThreadStop(PDEVICE_CONTEXT Ctx)
 {
     if (Ctx->Thread != NULL) {
         KeSetEvent(&Ctx->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(Ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        SpesStopWait(Ctx->Device, Ctx->Thread);
         ObDereferenceObject(Ctx->Thread);
         Ctx->Thread = NULL;
     }

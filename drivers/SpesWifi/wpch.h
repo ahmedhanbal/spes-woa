@@ -17,7 +17,7 @@
 #include "wlanif.h"
 #include "../spes_cfg.h"
 
-#define SPES_WIFI_VERSION  "v0.32"
+#define SPES_WIFI_VERSION  "v0.33"
 #define WIFI_PARAMS        SPES_SVC_PARAMS(L"SpesWifi")
 #define SPES_WIFI_TAG      'iWzT'
 
@@ -50,8 +50,12 @@ void SendIndication(const WDI_MESSAGE_HEADER *Orig, UINT16 MessageId, UINT32 Tra
                     const UCHAR *Tlv, ULONG TlvLen);
 void SendM4(const WDI_MESSAGE_HEADER *M1, UINT16 CompleteId, NTSTATUS Status);
 void CompleteM3(WIFIREQUEST Request, NTSTATUS Status);
+void WifiScanAbort(void);
 
 /* wconn.cpp */
+NTSTATUS WifiConnInit(WDFDEVICE Device);
+BOOLEAN WifiModemIsGone(void);
+void WifiModemGone(void);
 void OnConnect(WIFIREQUEST Request, const WDI_MESSAGE_HEADER *Hdr, const UCHAR *Tlv, ULONG TlvLen);
 void OnDisconnect(WIFIREQUEST Request, const WDI_MESSAGE_HEADER *Hdr, const UCHAR *Tlv, ULONG TlvLen);
 void OnAddKeys(WIFIREQUEST Request, const UCHAR *Tlv, ULONG TlvLen);

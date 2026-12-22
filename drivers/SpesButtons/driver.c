@@ -9,6 +9,7 @@
  * Decrement, through VHF. Log: C:\SpesButtons.log.
  */
 #include "driver.h"
+#include "../spes_power.h"
 
 #define SPMI_CORE_BASE      0x01C40000ULL
 #define SPMI_CORE_SIZE      0x1100
@@ -402,7 +403,7 @@ static NTSTATUS EvtD0Exit(WDFDEVICE Device, WDF_POWER_DEVICE_STATE TargetState)
     UNREFERENCED_PARAMETER(TargetState);
     if (ctx->Thread != NULL) {
         KeSetEvent(&ctx->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        SpesStopWait(Device, ctx->Thread);
         ObDereferenceObject(ctx->Thread);
         ctx->Thread = NULL;
     }

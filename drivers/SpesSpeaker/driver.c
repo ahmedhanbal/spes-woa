@@ -3,6 +3,8 @@
  * (Root\SpesSpeaker), static circuits "Speaker0" and "Microphone0" (as the INF interface references).
  */
 #include "tspk.h"
+#include "ta.h"
+#include "../spes_shutdown.h"
 
 DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD SpkEvtDeviceAdd;
@@ -41,6 +43,15 @@ static VOID SpkEvtDriverUnload(WDFDRIVER Driver)
     LogClose();
 }
 
+/* IRP_MJ_SHUTDOWN: before the power IRPs, so no request to SpesAudio is open when it goes to D3 */
+static VOID OnSystemShutdown(VOID)
+{
+    LogPrint("system shutdown: stopping\r\n");
+    TaDown();
+    HwJackStop();
+    LogPrint("system shutdown: done\r\n");
+}
+
 static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     ACX_DEVICEINIT_CONFIG initCfg;
@@ -52,7 +63,6 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     SPK_DEVICE_CONTEXT *ctx;
     NTSTATUS status;
 
-    UNREFERENCED_PARAMETER(Driver);
     ACX_DEVICEINIT_CONFIG_INIT(&initCfg);
     status = AcxDeviceInitInitialize(DeviceInit, &initCfg);
     if (!NT_SUCCESS(status)) {
@@ -106,6 +116,7 @@ static NTSTATUS SpkEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
         LogPrint("render circuit headphone: %08x\r\n", SpkCreateRenderCircuit(device, TRUE, &ctx->HphCircuit, &ctx->HphJack));
         LogPrint("capture circuit mic: %08x\r\n", MicCreateCircuit(device, FALSE, &ctx->MicCircuit, NULL));
         LogPrint("capture circuit headset mic: %08x\r\n", MicCreateCircuit(device, TRUE, &ctx->HsMicCircuit, &ctx->HsMicJack));
+        LogPrint("shutdown notification: %08x\r\n", SpesShutdownRegister(Driver, OnSystemShutdown));
     }
     return status;
 }
@@ -153,6 +164,7 @@ static NTSTATUS SpkEvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     SPK_DEVICE_CONTEXT *ctx = SpkGetDevice(Device);
 
     UNREFERENCED_PARAMETER(Translated);
+    SpesShutdownUnregister();
     HwJackStop();
     if (ctx->HsMicCircuit != NULL) {
         (VOID)AcxDeviceRemoveCircuit(Device, ctx->HsMicCircuit);

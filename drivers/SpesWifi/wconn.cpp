@@ -6,7 +6,18 @@
  */
 #include "wpch.h"
 
-static BOOLEAN             s_ConnPending, s_DiscPending, s_Connected;
+/*
+ * WiFiCx waits for the M4 of every task before it lets the device leave D0. A task the modem thread
+ * never finishes (firmware crashed or never booted, thread gone) therefore ends in bugcheck 0x9F
+ * DRIVER_POWER_STATE_FAILURE at shutdown. Each task has a deadline, and whoever swaps the pending
+ * flag to 0 first (modem thread, timer, WifiModemGone) is the only one to send the M4.
+ */
+#define CONNECT_TIMEOUT_MS     30000
+#define DISCONNECT_TIMEOUT_MS  2000
+
+static volatile LONG       s_ConnPending, s_DiscPending, s_Connected;
+static volatile LONG       s_ModemGone;
+static WDFTIMER            s_ConnTimer, s_DiscTimer;
 static WDI_MESSAGE_HEADER  s_ConnHdr, s_DiscHdr;
 static WLAN_CONNECT        s_Req;                 /* what we asked the core for */
 static WDI_AUTH_ALGORITHM  s_Auth;
@@ -20,6 +31,72 @@ static ULONG ChanToFreq(ULONG Chan, WDI_BAND_ID Band)
         return Chan == 14 ? 2484 : 2407 + 5 * Chan;
     }
     return 5000 + 5 * Chan;
+}
+
+static void IndicateAssocResult(LONG Status, const UCHAR *ReqBody, ULONG ReqLen, const UCHAR *RespBody,
+                                ULONG RespLen);
+
+static void FailConnect(const char *Why)
+{
+    if (InterlockedExchange(&s_ConnPending, 0) == 0) {
+        return;
+    }
+    WLOG("connect task failed (%s)\r\n", Why);
+    IndicateAssocResult(-1, nullptr, 0, nullptr, 0);
+    SendM4(&s_ConnHdr, WDI_INDICATION_CONNECT_COMPLETE, STATUS_UNSUCCESSFUL);
+}
+
+static void FinishDisconnect(const char *Why)
+{
+    if (InterlockedExchange(&s_DiscPending, 0) == 0) {
+        return;
+    }
+    InterlockedExchange(&s_Connected, 0);
+    WLOG("disconnect task done (%s)\r\n", Why);
+    SendM4(&s_DiscHdr, WDI_INDICATION_DISCONNECT_COMPLETE, STATUS_SUCCESS);
+}
+
+static void EvtConnTimer(WDFTIMER Timer)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    FailConnect("timeout");
+}
+
+static void EvtDiscTimer(WDFTIMER Timer)
+{
+    UNREFERENCED_PARAMETER(Timer);
+    FailConnect("disconnect timeout");
+    FinishDisconnect("timeout, no answer from the modem thread");
+}
+
+/* once per device, before the modem thread starts */
+NTSTATUS WifiConnInit(WDFDEVICE Device)
+{
+    WDF_TIMER_CONFIG config;
+    WDF_OBJECT_ATTRIBUTES attrs;
+    NTSTATUS s;
+
+    InterlockedExchange(&s_ModemGone, 0);
+    if (s_DiscTimer != nullptr) {
+        return STATUS_SUCCESS;
+    }
+    WDF_OBJECT_ATTRIBUTES_INIT(&attrs);
+    attrs.ParentObject = Device;
+    attrs.ExecutionLevel = WdfExecutionLevelPassive;   /* WiFiCx indications at PASSIVE_LEVEL */
+    WDF_TIMER_CONFIG_INIT(&config, EvtConnTimer);
+    config.AutomaticSerialization = FALSE;
+    s = WdfTimerCreate(&config, &attrs, &s_ConnTimer);
+    if (NT_SUCCESS(s)) {
+        WDF_TIMER_CONFIG_INIT(&config, EvtDiscTimer);
+        config.AutomaticSerialization = FALSE;
+        s = WdfTimerCreate(&config, &attrs, &s_DiscTimer);
+    }
+    return s;
+}
+
+BOOLEAN WifiModemIsGone(void)
+{
+    return s_ModemGone != 0;
 }
 
 static void AppendIe(const WDI_BYTE_BLOB &Blob)
@@ -94,8 +171,13 @@ void OnConnect(WIFIREQUEST Request, const WDI_MESSAGE_HEADER *Hdr, const UCHAR *
     CleanupParsedWdiTaskConnect(&params);
 
     s_ConnHdr = *Hdr;
-    s_ConnPending = TRUE;
+    InterlockedExchange(&s_ConnPending, 1);
     CompleteM3(Request, STATUS_SUCCESS);
+    if (s_ModemGone) {
+        FailConnect("modem not running");
+        return;
+    }
+    WdfTimerStart(s_ConnTimer, WDF_REL_TIMEOUT_IN_MS(CONNECT_TIMEOUT_MS));
     WlanConnectRequest(&s_Req);
 }
 
@@ -198,13 +280,13 @@ extern "C" VOID WlanOnAssocResult(LONG Status, ULONG Aid, const UCHAR *ReqBody, 
 {
     WLOG("association result %d aid %u (req %u B, resp %u B), connect %s\r\n", Status, Aid, ReqLen, RespLen,
          s_ConnPending ? "pending" : "not pending");
-    if (!s_ConnPending) {
+    if (InterlockedExchange(&s_ConnPending, 0) == 0) {
         return;
     }
-    s_ConnPending = FALSE;
+    WdfTimerStop(s_ConnTimer, FALSE);
     IndicateAssocResult(Status, ReqBody, ReqLen, RespBody, RespLen);
     if (Status == 0) {
-        s_Connected = TRUE;
+        InterlockedExchange(&s_Connected, 1);
         IndicateLinkState();
         SendM4(&s_ConnHdr, WDI_INDICATION_CONNECT_COMPLETE, STATUS_SUCCESS);
     } else {
@@ -230,7 +312,13 @@ void OnDisconnect(WIFIREQUEST Request, const WDI_MESSAGE_HEADER *Hdr, const UCHA
         return;
     }
     s_DiscHdr = *Hdr;
-    s_DiscPending = TRUE;
+    InterlockedExchange(&s_DiscPending, 1);
+    if (s_ModemGone) {
+        FailConnect("modem not running");
+        FinishDisconnect("modem not running");
+        return;
+    }
+    WdfTimerStart(s_DiscTimer, WDF_REL_TIMEOUT_IN_MS(DISCONNECT_TIMEOUT_MS));
     WlanDisconnectRequest(reason);
 }
 
@@ -239,23 +327,17 @@ extern "C" VOID WlanOnDisconnected(ULONG Reason, BOOLEAN ByPeer)
 {
     WLOG("disconnected: reason %u by %s (task %s)\r\n", Reason, ByPeer ? "AP" : "us",
          s_DiscPending ? "pending" : "none");
-    if (s_ConnPending) {                          /* lost while associating: fail the connect task */
-        s_ConnPending = FALSE;
-        IndicateAssocResult(-1, nullptr, 0, nullptr, 0);
-        SendM4(&s_ConnHdr, WDI_INDICATION_CONNECT_COMPLETE, STATUS_UNSUCCESSFUL);
-    }
+    FailConnect("link lost while associating");
     if (s_DiscPending) {
-        s_DiscPending = FALSE;
-        s_Connected = FALSE;
-        SendM4(&s_DiscHdr, WDI_INDICATION_DISCONNECT_COMPLETE, STATUS_SUCCESS);
+        WdfTimerStop(s_DiscTimer, FALSE);
+        FinishDisconnect("link down");
         return;
     }
-    if (s_Connected) {
+    if (InterlockedExchange(&s_Connected, 0) != 0) {
         WDI_INDICATION_DISASSOCIATION_PARAMETERS p;
         UINT8 *out = nullptr;
         ULONG outLen = 0;
 
-        s_Connected = FALSE;
         RtlCopyMemory(p.DisconnectIndicationParameters.MacAddress.Address, s_Req.Bssid, 6);
         p.DisconnectIndicationParameters.DisassociationWABIReason = WDI_ASSOC_STATUS_PEER_DISASSOCIATED;
         if (GenerateWdiIndicationDisassociation(&p, 0, &g_Wifi->Tlv, &outLen, &out) == NDIS_STATUS_SUCCESS) {
@@ -263,6 +345,13 @@ extern "C" VOID WlanOnDisconnected(ULONG Reason, BOOLEAN ByPeer)
             FreeGenerated(out);
         }
     }
+}
+
+/* The modem thread has ended: nothing will answer any more, finish every open task now. */
+void WifiModemGone(void)
+{
+    InterlockedExchange(&s_ModemGone, 1);
+    WlanOnDisconnected(0, TRUE);
 }
 
 /* ---------------- keys ---------------- */

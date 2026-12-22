@@ -37,6 +37,7 @@
  * keyboard on purpose: with one attached Windows may stop opening the touch keyboard by itself. C:\spes\gestures.off disables them.
  */
 #include "driver.h"
+#include "../spes_power.h"
 
 #define REPORTID_TOUCH  0x01
 #define REPORTID_MAXCNT 0x02
@@ -784,7 +785,7 @@ VOID TouchThreadStop(PDEVICE_CONTEXT Ctx)
 {
     if (Ctx->Thread != NULL) {
         KeSetEvent(&Ctx->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(Ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        SpesStopWait(Ctx->Device, Ctx->Thread);
         ObDereferenceObject(Ctx->Thread);
         Ctx->Thread = NULL;
     }

@@ -13,8 +13,9 @@
 #include <net/virtualaddress.h>
 #include "../spes_cfg.h"
 #include "../spes_wwan_if.h"
+#include "../spes_shutdown.h"
 
-#define SPES_WWAN_VERSION  "v0.4"
+#define SPES_WWAN_VERSION  "v0.5"
 #define SPES_WWAN_TAG      'wWpS'
 #define WWAN_LOG_PATH      SPES_LOG_PATH(L"SpesWwan.log")
 
@@ -712,12 +713,8 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESL
     return st;
 }
 
-static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
+static VOID StopPolling(VOID)
 {
-    UNREFERENCED_PARAMETER(Device);
-    UNREFERENCED_PARAMETER(Translated);
-
-    WLog("ReleaseHardware\r\n");
     if (g_Timer != NULL) {
         WdfTimerStop(g_Timer, TRUE);
     }
@@ -725,6 +722,24 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
         WdfWorkItemFlush(g_WorkItem);
     }
     DetachHost();
+}
+
+/* IRP_MJ_SHUTDOWN: let go of SpesWifi's bridge while both devices are still in D0 */
+static VOID OnSystemShutdown(VOID)
+{
+    WLog("system shutdown: stopping\r\n");
+    StopPolling();
+    WLog("system shutdown: done\r\n");
+}
+
+static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
+{
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(Translated);
+
+    WLog("ReleaseHardware\r\n");
+    SpesShutdownUnregister();
+    StopPolling();
     return STATUS_SUCCESS;
 }
 
@@ -744,7 +759,6 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDF_OBJECT_ATTRIBUTES tattrs;
     NTSTATUS st;
 
-    UNREFERENCED_PARAMETER(Driver);
     st = NetDeviceInitConfig(DeviceInit);
     if (!NT_SUCCESS(st)) {
         WLog("NetDeviceInitConfig: %08x\r\n", st);
@@ -806,6 +820,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDF_OBJECT_ATTRIBUTES_INIT(&tattrs);
     tattrs.ParentObject = g_Device;
     st = WdfTimerCreate(&tcfg, &tattrs, &g_Timer);
+    WLog("shutdown notification: %08x\r\n", SpesShutdownRegister(Driver, OnSystemShutdown));
     WLog("EvtDeviceAdd ok (timer %08x)\r\n", st);
     return STATUS_SUCCESS;
 }

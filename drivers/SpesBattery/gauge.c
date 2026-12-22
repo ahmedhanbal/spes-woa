@@ -6,6 +6,7 @@
  * The fuel gauge is only read: its algorithm/parameters were set up by Android.
  */
 #include "driver.h"
+#include "../spes_power.h"
 
 /* NTC table from the spes DTB (sm5602 battery0,thermal_table): -20..80 degC */
 static const USHORT g_ThermalTable[101] = {   /* signed 16-bit values */
@@ -702,7 +703,7 @@ VOID BattThreadStop(PDEVICE_CONTEXT Ctx)
 {
     if (Ctx->Thread != NULL) {
         KeSetEvent(&Ctx->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(Ctx->Thread, Executive, KernelMode, FALSE, NULL);
+        SpesStopWait(Ctx->Device, Ctx->Thread);
         ObDereferenceObject(Ctx->Thread);
         Ctx->Thread = NULL;
     }

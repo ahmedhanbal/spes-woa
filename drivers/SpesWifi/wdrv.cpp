@@ -5,6 +5,7 @@
  * C:\spes\modem.off exists; the boot guard below stops a crashing driver from starting again.
  */
 #include "wpch.h"
+#include "../spes_shutdown.h"
 
 SPES_WIFI_DEVICE *g_Wifi;
 const UCHAR g_WifiMac[6] = { 0x02, 0x53, 0x50, 0x45, 0x53, 0x11 };
@@ -145,6 +146,8 @@ static VOID ModemThread(PVOID Context)
     KeSetPriorityThread(KeGetCurrentThread(), LOW_REALTIME_PRIORITY);
     if (SpesRegGetDword(WIFI_PARAMS, L"ModemEnable", 1) == 0) {
         WLOG("ModemEnable=0: modem not started\r\n");
+        WifiModemGone();
+        WifiScanAbort();
         PsTerminateSystemThread(STATUS_SUCCESS);
     }
     WLOG("booting the modem\r\n");
@@ -152,6 +155,8 @@ static VOID ModemThread(PVOID Context)
     s = ModemPasTest();                                /* returns only on gModemStop or a failure */
     WLOG("ModemPasTest returned %llx%s\r\n", (ULONGLONG)s, gModemStop ? " (driver stop)" : "");
     LogSetLazy(FALSE);
+    WifiModemGone();                                   /* or WiFiCx waits for the tasks: 0x9F at shutdown */
+    WifiScanAbort();
     ExSetTimerResolution(0, FALSE);
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
@@ -182,6 +187,30 @@ static VOID EvtDriverUnload(WDFDRIVER Driver)
     LogClose();
 }
 
+static VOID ModemThreadStop(SPES_WIFI_DEVICE *Dev)
+{
+    if (Dev->ModemThread == NULL) {
+        return;
+    }
+    gModemStop = TRUE;
+    if (SpesWaitThread(Dev->ModemThread, 5000)) {
+        ObDereferenceObject(Dev->ModemThread);
+        Dev->ModemThread = NULL;
+    }
+}
+
+/* IRP_MJ_SHUTDOWN: end the polling loop and every open WDI task before the power IRPs */
+static VOID OnSystemShutdown(VOID)
+{
+    WLOG("system shutdown: stopping\r\n");
+    if (g_Wifi != NULL) {
+        ModemThreadStop(g_Wifi);
+        WLOG("system shutdown: modem thread %s\r\n", g_Wifi->ModemThread == NULL ? "ended" : "STILL RUNNING after 5 s");
+        WifiModemGone();
+        WifiScanAbort();
+    }
+}
+
 static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
@@ -190,7 +219,6 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     WDFDEVICE device;
     NTSTATUS status;
 
-    UNREFERENCED_PARAMETER(Driver);
     if (!GuardEnter()) {
         WLOG("boot guard: BootGuard=1 and GuardActive=1 -> not starting\r\n");
         return STATUS_UNSUCCESSFUL;
@@ -233,6 +261,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     g_Wifi->Tlv.PeerVersion = WifiDeviceGetOsWdiVersion(device);
     WLOG("OS WDI version %08x (driver %08x)\r\n", g_Wifi->Tlv.PeerVersion, (ULONG)WDI_VERSION_LATEST);
     WwanCtrlCreate(Driver);
+    WLOG("shutdown notification: %08x\r\n", SpesShutdownRegister(Driver, OnSystemShutdown));
     return STATUS_SUCCESS;
 }
 
@@ -250,6 +279,11 @@ static NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESL
     status = WifiSetCapabilities(Device);
     WLOG("WifiSetCapabilities: %08x\r\n", status);
     if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = WifiConnInit(Device);
+    if (!NT_SUCCESS(status)) {
+        WLOG("WifiConnInit: %08x\r\n", status);
         return status;
     }
     GuardTimerStart(Device);
@@ -274,17 +308,13 @@ static NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
 
     UNREFERENCED_PARAMETER(Translated);
     WLOG("ReleaseHardware\r\n");
+    SpesShutdownUnregister();
     WwanSetClient(NULL, NULL);
     if (g_WwanCtrlDev != NULL) {
         WdfObjectDelete(g_WwanCtrlDev);
         g_WwanCtrlDev = NULL;
     }
     GuardLeave();
-    if (dev->ModemThread != NULL) {
-        gModemStop = TRUE;
-        KeWaitForSingleObject(dev->ModemThread, Executive, KernelMode, FALSE, NULL);
-        ObDereferenceObject(dev->ModemThread);
-        dev->ModemThread = NULL;
-    }
+    ModemThreadStop(dev);
     return STATUS_SUCCESS;
 }
