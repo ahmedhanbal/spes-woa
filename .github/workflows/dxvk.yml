@@ -1,0 +1,54 @@
+name: Build DXVK (D3D8-11 on Vulkan, Windows ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/dxvk.yml"
+
+env:
+  DXVK_TAG: v2.6.2
+  LLVM_MINGW: 20261215
+
+jobs:
+  dxvk:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools ninja-build
+          pip install meson
+          curl -sfL https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW/llvm-mingw-$LLVM_MINGW-ucrt-ubuntu-22.04-x86_64.tar.xz | tar xJ
+          echo "$PWD/llvm-mingw-$LLVM_MINGW-ucrt-ubuntu-22.04-x86_64/bin" >> $GITHUB_PATH
+
+      - name: DXVK source
+        run: git clone --depth 1 --recurse-submodules --shallow-submodules --branch $DXVK_TAG https://github.com/doitsujin/dxvk.git
+
+      - name: Build
+        run: |
+          cat > arm64.txt <<E
+          [binaries]
+          c = 'aarch64-w64-mingw32-clang'
+          cpp = 'aarch64-w64-mingw32-clang++'
+          ar = 'aarch64-w64-mingw32-ar'
+          strip = 'aarch64-w64-mingw32-strip'
+          windres = 'aarch64-w64-mingw32-windres'
+          [properties]
+          needs_exe_wrapper = true
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'aarch64'
+          cpu = 'aarch64'
+          endian = 'little'
+          E
+          meson setup build dxvk --cross-file arm64.txt --buildtype release --strip --prefix "$PWD/out" --bindir arm64 --libdir arm64
+          ninja -C build install
+          ls -la out/arm64
+          file out/arm64/*.dll
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dxvk-arm64
+          path: |
+            out/arm64/*.dll
+            dxvk/LICENSE
