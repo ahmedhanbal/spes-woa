@@ -6,10 +6,10 @@
  *                                 frame n/2 with the video processor and save it
  */
 #include <windows.h>
+#include <initguid.h>   /* before d3d11.h: the decoder GUIDs are in no library */
 #include <d3d11.h>
 #include <d3d11_1.h>
 #include <dxgi.h>
-#include <initguid.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
