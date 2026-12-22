@@ -1,0 +1,78 @@
+diff --git a/src/gallium/frontends/d3d10umd/spes_wddm.cpp b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+index 75b12c2..0aaf9c2 100644
+--- a/src/gallium/frontends/d3d10umd/spes_wddm.cpp
++++ b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+@@ -277,9 +277,6 @@ SpesWddmPresent(Device *pDevice, Resource *pSrc, Resource *pDst, void *pDXGICont
+ 
+ /* Registry configuration under HKLM\SOFTWARE\Spes\Gpu (DWORD values):
+  *   UmdEnable   (default 1) - 0 disables the Adreno UMD unless SPESGPU_ENABLE is set
+- *   UmdDwmOnly  (default 1) - 1 limits Adreno UMD to dwm.exe unless SPESGPU_ENABLE is set
+- *   UmdAllowList (REG_MULTI_SZ, default empty) - with UmdDwmOnly = 1, these process file names (e.g. "chrome.exe") may use
+- *                the Adreno UMD as well: lets single apps try it while everything else stays on WARP (P11 stage B1)
+  *   UmdNoFlip   (default 0) - 1 disables scanout flips
+  *   UmdLog      (default 0) - 1 logs stderr/DebugPrintf to C:\Windows\Logs\spes\umd-<pid>.log
+  *   UmdLogTgsi  (default 0) - 1 dumps translated TGSI shaders when UmdLog=1
+@@ -313,43 +310,6 @@ SpesRegGetDword(const char *valueName, DWORD defVal)
+    return out;
+ }
+ 
+-/* true if the file name is listed in HKLM\SOFTWARE\Spes\Gpu\UmdAllowList (REG_MULTI_SZ, case-insensitive) */
+-static bool
+-SpesRegAllowed(const char *base)
+-{
+-   typedef LONG (WINAPI *PFN_RegOpenKeyExA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+-   typedef LONG (WINAPI *PFN_RegQueryValueExA)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+-   typedef LONG (WINAPI *PFN_RegCloseKey)(HKEY);
+-   HMODULE adv = GetModuleHandleA("advapi32.dll");
+-   if (!adv)
+-      adv = LoadLibraryA("advapi32.dll");
+-   if (!adv)
+-      return false;
+-   PFN_RegOpenKeyExA pOpen = (PFN_RegOpenKeyExA)GetProcAddress(adv, "RegOpenKeyExA");
+-   PFN_RegQueryValueExA pQuery = (PFN_RegQueryValueExA)GetProcAddress(adv, "RegQueryValueExA");
+-   PFN_RegCloseKey pClose = (PFN_RegCloseKey)GetProcAddress(adv, "RegCloseKey");
+-   if (!pOpen || !pQuery || !pClose)
+-      return false;
+-   HKEY hk = NULL;
+-   char list[4096];
+-   DWORD type = 0, sz = sizeof(list) - 2;
+-   bool found = false;
+-   if (pOpen(HKEY_LOCAL_MACHINE, "SOFTWARE\\Spes\\Gpu", 0, KEY_READ, &hk) != ERROR_SUCCESS)
+-      return false;
+-   memset(list, 0, sizeof(list));
+-   if (pQuery(hk, "UmdAllowList", NULL, &type, (LPBYTE)list, &sz) == ERROR_SUCCESS &&
+-       (type == REG_MULTI_SZ || type == REG_SZ)) {
+-      for (const char *s = list; *s && s < list + sizeof(list); s += strlen(s) + 1) {
+-         if (_stricmp(s, base) == 0) {
+-            found = true;
+-            break;
+-         }
+-      }
+-   }
+-   pClose(hk);
+-   return found;
+-}
+-
+ static void
+ SpesWddmLogInit(void)
+ {
+@@ -418,19 +378,5 @@ SpesWddmEnabled(void)
+    SpesWddmLogInit();
+    bool envOn = GetEnvironmentVariableA("SPESGPU_ENABLE", NULL, 0) != 0;
+    bool on = envOn || (SpesRegGetDword("UmdEnable", 1) != 0);
+-   if (on && !envOn && SpesRegGetDword("UmdDwmOnly", 1) != 0) {
+-      char path[MAX_PATH];
+-      DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+-      const char *base = path;
+-      for (DWORD i = 0; i < n; i++)
+-         if (path[i] == '\\' || path[i] == '/')
+-            base = path + i + 1;
+-      if (_stricmp(base, "dwm.exe") != 0 && SpesRegAllowed(base)) {
+-         SpesWddmLogf("spes: UmdAllowList - %s uses the Adreno UMD\n", base);
+-      } else if (_stricmp(base, "dwm.exe") != 0) {
+-         SpesWddmLogf("spes: UmdDwmOnly - %s does not use the Adreno UMD\n", base);
+-         on = false;
+-      }
+-   }
+    return on;
+ }

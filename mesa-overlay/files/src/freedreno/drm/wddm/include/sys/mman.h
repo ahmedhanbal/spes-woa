@@ -9,6 +9,8 @@
 #define PROT_WRITE 2
 #define MAP_SHARED 1
 #define MAP_PRIVATE 2
+#define MAP_FIXED 0x10
+#define MAP_ANONYMOUS 0x20
 #define MAP_FAILED ((void *)-1)
 #ifdef __cplusplus
 extern "C" {

@@ -19,6 +19,10 @@
 #define SPESGPU_NR_MMAP        0x1001          /* struct spesgpu_mmap: map a BO into the caller */
 #define SPESGPU_NR_MUNMAP      0x1002          /* struct spesgpu_mmap */
 
+/* drm_msm_wait_fence.flags, KMD v0.50: honour the timeout (absolute, QueryPerformanceCounter based). Without it the KMD waits
+   up to 5 s, as the D3D10 UMD and the OpenGL ICD always had it. */
+#define SPESGPU_WAIT_FENCE_TIMEOUT 0x80000000u
+
 struct spesgpu_version {
    int major, minor, patch;
    char name[16];                               /* "msm" */

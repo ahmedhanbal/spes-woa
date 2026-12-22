@@ -163,7 +163,7 @@ esc(int fd, unsigned nr, void *data, unsigned size)
       memcpy(e->data, data, size);
    ret = fn(ctx, e, sizeof(*e));
    if (ret == 0) {
-      ret = e->ret;
+      ret = e->ret == -62 || e->ret == -110 ? -ETIMEDOUT : e->ret;   /* Linux ETIME/ETIMEDOUT: other numbers in the UCRT */
       if (size)
          memcpy(data, e->data, size);
    } else {
@@ -288,6 +288,20 @@ int fd_wddm_mutex_unlock(pthread_mutex_t *m) { ReleaseSRWLockExclusive((PSRWLOCK
 int fd_wddm_cond_wait(pthread_cond_t *c, pthread_mutex_t *m)
 {
    return SleepConditionVariableSRW((PCONDITION_VARIABLE)c, (PSRWLOCK)m, INFINITE, 0) ? 0 : -1;
+}
+int fd_wddm_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abstime)
+{
+   struct timespec now;
+   long long ms;
+   fd_wddm_clock_gettime(CLOCK_MONOTONIC, &now);
+   ms = ((long long)abstime->tv_sec - now.tv_sec) * 1000 + (abstime->tv_nsec - now.tv_nsec + 999999) / 1000000;
+   if (ms < 0)
+      ms = 0;
+   if (ms > 0x7ffffffe)
+      ms = 0x7ffffffe;
+   if (SleepConditionVariableSRW((PCONDITION_VARIABLE)c, (PSRWLOCK)m, (DWORD)ms, 0))
+      return 0;
+   return ETIMEDOUT;
 }
 int fd_wddm_cond_broadcast(pthread_cond_t *c) { WakeAllConditionVariable((PCONDITION_VARIABLE)c); return 0; }
 int fd_wddm_poll(struct pollfd *fds, unsigned long nfds, int timeout) { (void)fds; (void)nfds; (void)timeout; return -1; }
