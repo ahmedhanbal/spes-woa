@@ -7,6 +7,7 @@ on:
       - "tools/audio/**"
       - "tools/venus/**"
       - "tools/gputest/**"
+      - "tools/control/**"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 
@@ -70,6 +71,14 @@ jobs:
           if ($LASTEXITCODE) { throw "glinfo build failed" }
           cl /nologo /O2 /W3 /EHsc tools\gputest\vidtest.cpp /Fe:out\tgputest\vidtest.exe d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib
           if ($LASTEXITCODE) { throw "vidtest build failed" }
+
+      - name: Build SpesControl (control app, .NET Framework)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out\SpesControl | Out-Null
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /win32manifest:tools\control\app.manifest /r:System.Management.dll /out:out\SpesControl\SpesControl.exe tools\control\SpesControl.cs
+          if ($LASTEXITCODE) { throw "SpesControl build failed" }
+          Copy-Item tools\winusb\install\14-control.cmd, tools\winusb\install\undo-control.cmd out\SpesControl
 
       - name: Build taudio (SpesAudio lab tool)
         shell: pwsh
@@ -185,6 +194,11 @@ jobs:
         with:
           name: SpesGpu-arm64
           path: out/SpesGpu
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpesControl
+          path: out/SpesControl
 
       - uses: actions/upload-artifact@v4
         with:

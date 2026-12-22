@@ -23,6 +23,7 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
 - [x] Sleep / display-off: OLED off on power lock (`powerlock.exe`) and idle timeout (2 min battery / 5 min AC), wakes cleanly via `SpesGpuW` `BlPanel` without `0x14F`
 - [x] Sensors: ADSP sensors hub (`sscrpcd.exe` over FastRPC), auto-brightness (`ambient_light`) and auto-rotation (`accel` + `SpesGpuW` v0.47.1 rotation) with toggles
+- [ ] Spes Control (`tools/control`, `14-control.cmd`): one app for restarts, brightness, rotation and GPU switches. Written, starts on the phone, buttons not tried there yet
 - [x] Bluetooth: WCN3950 over QUP0 SE3 3 Mbps UART (`SpesBt` BTHX `MS_BTHX_BTHMINI`, inbox Windows Bluetooth stack: scanning, pairing, OBEX file transfer)
 
 ## Later, hard
