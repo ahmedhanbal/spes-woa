@@ -37,7 +37,10 @@ typedef struct _VENUS_OPEN_IN {
     ULONG Codec;
     ULONG Width;
     ULONG Height;
+    ULONG Flags;            /* VENUS_OPEN_*; may be left out (12 byte input) */
 } VENUS_OPEN_IN;
+
+#define VENUS_OPEN_DECODE_ORDER 0x00000001u     /* frames come out in decode order, without waiting for reordering */
 
 typedef struct _VENUS_OPEN_OUT {
     ULONG Status;

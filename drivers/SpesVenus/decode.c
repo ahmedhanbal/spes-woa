@@ -660,7 +660,7 @@ VOID VenusDecodeCleanup(WDFFILEOBJECT FileObj)
     ReleaseLock();
 }
 
-static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In, VENUS_OPEN_OUT *Out)
+static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In, ULONG Flags, VENUS_OPEN_OUT *Out)
 {
     ULONG initPkt[5], i;
     /* Start at minimum AR50_LITE resolution (128x128) so first SPS always triggers SEQ_CHANGED_INSUFFICIENT */
@@ -699,6 +699,10 @@ static BOOLEAN OpenSessionLocked(WDFFILEOBJECT FileObj, const VENUS_OPEN_IN *In,
     }
 
     g_Sess.Active = TRUE;
+    if (Flags & VENUS_OPEN_DECODE_ORDER) {
+        ULONG order = HFI_OUTPUT_ORDER_DECODE;
+        SendSetPropU32(g_Sess.Sid, HFI_PROPERTY_PARAM_VDEC_OUTPUT_ORDER, &order, 1);
+    }
     ConfigureOutputProps(initW, initH, 18u, 18u);
     QueryAndAllocIntBufs(TRUE);
 
@@ -759,14 +763,24 @@ NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T
     AcquireLock();
 
     if (Code == IOCTL_VENUS_OPEN) {
-        if (InLen < sizeof(VENUS_OPEN_IN) || OutLen < sizeof(VENUS_OPEN_OUT) || !InBuf || !OutBuf) {
+        VENUS_OPEN_IN in;
+        if (InLen < FIELD_OFFSET(VENUS_OPEN_IN, Flags) || OutLen < sizeof(VENUS_OPEN_OUT) || !InBuf || !OutBuf) {
             ReleaseLock();
             return STATUS_INVALID_PARAMETER;
         }
-        OpenSessionLocked(FileObj, (const VENUS_OPEN_IN *)InBuf, (VENUS_OPEN_OUT *)OutBuf);
+        /* METHOD_BUFFERED: input and output are the same memory */
+        RtlZeroMemory(&in, sizeof(in));
+        RtlCopyMemory(&in, InBuf, min(InLen, sizeof(in)));
+        OpenSessionLocked(FileObj, &in, in.Flags, (VENUS_OPEN_OUT *)OutBuf);
         *BytesOut = sizeof(VENUS_OPEN_OUT);
         ReleaseLock();
         return STATUS_SUCCESS;
+    }
+
+    /* everything below works on the session: only for the handle that opened it */
+    if (g_Sess.Active && g_Sess.OwnerFile != FileObj) {
+        ReleaseLock();
+        return STATUS_ACCESS_DENIED;
     }
 
     if (Code == IOCTL_VENUS_CLOSE) {

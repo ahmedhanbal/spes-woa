@@ -1,0 +1,435 @@
+diff --git a/src/gallium/frontends/d3d10umd/Adapter.cpp b/src/gallium/frontends/d3d10umd/Adapter.cpp
+index efc0915..eb13b05 100644
+--- a/src/gallium/frontends/d3d10umd/Adapter.cpp
++++ b/src/gallium/frontends/d3d10umd/Adapter.cpp
+@@ -34,6 +34,7 @@
+ #include "DriverIncludes.h"
+ #include "Device.h"
+ #include "State.h"
++#include "spes11.h"
+ 
+ #include "Debug.h"
+ 
+@@ -175,17 +176,20 @@ GetSupportedVersions(D3D10DDI_HADAPTER hAdapter,
+ {
+    LOG_ENTRYPOINT();
+ 
+-   if (pSupportedDDIInterfaceVersions &&
+-       *puEntries < ARRAYSIZE(SupportedDDIInterfaceVersions)) {
++   /* SpesGpu: the D3D11.1 interface comes on top when it is switched on */
++   const UINT32 count = ARRAYSIZE(SupportedDDIInterfaceVersions) + (SpesD3D11Level() ? 1 : 0);
++   if (pSupportedDDIInterfaceVersions && *puEntries < count) {
+       return E_OUTOFMEMORY;
+    }
+ 
+-   *puEntries = ARRAYSIZE(SupportedDDIInterfaceVersions);
++   *puEntries = count;
+ 
+    if (pSupportedDDIInterfaceVersions) {
+       memcpy(pSupportedDDIInterfaceVersions,
+              SupportedDDIInterfaceVersions,
+              sizeof SupportedDDIInterfaceVersions);
++      if (SpesD3D11Level())
++         pSupportedDDIInterfaceVersions[count - 1] = D3D11_1_DDI_SUPPORTED;
+    }
+ 
+    return S_OK;
+@@ -207,8 +211,7 @@ GetCaps(D3D10DDI_HADAPTER hAdapter,
+         const D3D10_2DDIARG_GETCAPS *pData)
+ {
+    LOG_ENTRYPOINT();
+-   memset(pData->pData, 0, pData->DataSize);
+-   return S_OK;
++   return SpesGetCaps11(pData);
+ }
+ 
+ 
+diff --git a/src/gallium/frontends/d3d10umd/Device.cpp b/src/gallium/frontends/d3d10umd/Device.cpp
+index 411de6d..cbdb3a9 100644
+--- a/src/gallium/frontends/d3d10umd/Device.cpp
++++ b/src/gallium/frontends/d3d10umd/Device.cpp
+@@ -41,6 +41,7 @@
+ #include "Shader.h"
+ #include "State.h"
+ #include "Format.h"
++#include "spes11.h"
+ 
+ #include "Debug.h"
+ 
+@@ -53,20 +54,11 @@ extern "C" void fd_wddm_detach(void *ctx);   /* SpesGpu: freedreno/drm/wddm/fd_w
+ EXTERN_C struct pipe_screen *
+ d3d10_create_screen(gdikmt_device *device);
+ 
+-static void APIENTRY DestroyDevice(D3D10DDI_HDEVICE hDevice);
+ static void APIENTRY RelocateDeviceFuncs(D3D10DDI_HDEVICE hDevice,
+                                 __in struct D3D10DDI_DEVICEFUNCS *pDeviceFunctions);
+ static void APIENTRY RelocateDeviceFuncs1(D3D10DDI_HDEVICE hDevice,
+                                 __in struct D3D10_1DDI_DEVICEFUNCS *pDeviceFunctions);
+ static void APIENTRY Flush(D3D10DDI_HDEVICE hDevice);
+-static void APIENTRY CheckFormatSupport(D3D10DDI_HDEVICE hDevice, DXGI_FORMAT Format,
+-                               __out UINT *pFormatCaps);
+-static void APIENTRY CheckMultisampleQualityLevels(D3D10DDI_HDEVICE hDevice,
+-                                          DXGI_FORMAT Format,
+-                                          UINT SampleCount,
+-                                          __out UINT *pNumQualityLevels);
+-static void APIENTRY SetTextFilterSize(D3D10DDI_HDEVICE hDevice, UINT Width, UINT Height);
+-
+ EXTERN_C bool use_old_tex_ops = false;
+ 
+ /*
+@@ -124,6 +116,7 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+    case D3D10_1_x_DDI_INTERFACE_VERSION:
+    case D3D10_1_7_DDI_INTERFACE_VERSION:
+ #endif
++   case D3D11_1_DDI_INTERFACE_VERSION:
+       break;
+    default:
+       DebugPrintf("%s: unsupported interface version 0x%08x\n",
+@@ -316,6 +309,10 @@ CreateDevice(D3D10DDI_HADAPTER hAdapter,                 // IN
+    pCreateData->DXGIBaseDDI.pDXGIDDIBaseFunctions->pfnBlt =
+       _Blt;
+ 
++   if (pCreateData->Interface == D3D11_1_DDI_INTERFACE_VERSION) {
++      SpesFillDevice11(pCreateData);   /* SpesGpu: a larger table with another layout, written over all of the above */
++   }
++
+    return S_OK;
+ }
+ 
+@@ -349,6 +346,7 @@ DestroyDevice(D3D10DDI_HDEVICE hDevice)   // IN
+       pipe_so_target_reference(&pDevice->draw_so_target, NULL);
+    }
+ 
++   SpesVideoDestroy(pDevice);
+    SpesScFixDestroy(pDevice);   /* SpesGpu: per-device scissor strip scratch texture */
+    pipe->bind_fs_state(pipe, NULL);
+    pipe->bind_vs_state(pipe, NULL);
+diff --git a/src/gallium/frontends/d3d10umd/DxgiFns.cpp b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
+index 582d576..9c311db 100644
+--- a/src/gallium/frontends/d3d10umd/DxgiFns.cpp
++++ b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
+@@ -39,6 +39,7 @@
+ #include "DxgiFns.h"
+ #include "Format.h"
+ #include "State.h"
++#include "spes11.h"
+ 
+ #include "Debug.h"
+ 
+@@ -316,8 +317,9 @@ _RotateResourceIdentities(DXGI_DDI_ARG_ROTATE_RESOURCE_IDENTITIES *RotateResourc
+ HRESULT APIENTRY
+ _Blt(DXGI_DDI_ARG_BLT *Blt)
+ {
+-   SpesWddmLogf("DXGI Blt (unsupported)\n");
+-   LOG_UNSUPPORTED_ENTRYPOINT();
++   RECT dst = { (LONG)Blt->DstLeft, (LONG)Blt->DstTop, (LONG)Blt->DstRight, (LONG)Blt->DstBottom };
+ 
+-   return S_OK;
++   LOG_ENTRYPOINT();
++   return SpesDxgiBlt(Blt->hDevice, Blt->hDstResource, Blt->DstSubresource, &dst,
++                      Blt->hSrcResource, Blt->SrcSubresource, NULL);
+ }
+diff --git a/src/gallium/frontends/d3d10umd/OutputMerger.cpp b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
+index 3c141c1..760a219 100644
+--- a/src/gallium/frontends/d3d10umd/OutputMerger.cpp
++++ b/src/gallium/frontends/d3d10umd/OutputMerger.cpp
+@@ -53,9 +53,10 @@ GetPipeRenderTargetView(D3D10DDI_HRENDERTARGETVIEW hRenderTargetView)
+    // If it is not (resource rotated) then recreate surface
+    struct pipe_surface *currentSurface = pRenderTargetView->surface;
+    Resource *res = pRenderTargetView->resource;
+-   if (currentSurface->texture != res->resource) {
++   struct pipe_resource *current = SpesPlane(res, currentSurface->format);   /* SpesGpu */
++   if (currentSurface->texture != current) {
+       struct pipe_context *pipe = currentSurface->context;
+-      struct pipe_surface *newSurface = pipe->create_surface(pipe, res->resource, currentSurface);
++      struct pipe_surface *newSurface = pipe->create_surface(pipe, current, currentSurface);
+       pipe_surface_reference(&pRenderTargetView->surface, newSurface);
+       pipe_surface_reference(&newSurface, NULL);
+    }
+@@ -114,6 +115,7 @@ CreateRenderTargetView(
+ 
+    memset(&desc, 0, sizeof desc);
+    desc.format = FormatTranslate(pCreateRenderTargetView->Format, false);
++   resource = SpesPlane(pRTView->resource, desc.format);   /* SpesGpu: NV12 planes */
+ 
+    switch (pCreateRenderTargetView->ResourceDimension) {
+    case D3D10DDIRESOURCE_BUFFER:
+diff --git a/src/gallium/frontends/d3d10umd/Resource.cpp b/src/gallium/frontends/d3d10umd/Resource.cpp
+index f5da71f..ca041e4 100644
+--- a/src/gallium/frontends/d3d10umd/Resource.cpp
++++ b/src/gallium/frontends/d3d10umd/Resource.cpp
+@@ -39,6 +39,7 @@ unsigned g_spesDrawCount;
+ extern "C" void fd_resource_debug_state(struct pipe_resource *prsc, void **bo, unsigned *batch_mask, int *write_batch, int *busy);
+ #include "Format.h"
+ #include "State.h"
++#include "spes11.h"
+ #include "Query.h"
+ 
+ #include "Debug.h"
+@@ -283,6 +284,23 @@ CreateResource(D3D10DDI_HDEVICE hDevice,                                // IN
+ 
+    memset(pResource, 0, sizeof *pResource);
+ 
++   {   /* SpesGpu: NV12 textures and decoder buffers */
++      HRESULT hr;
++      if (SpesCreateSpecial(device, pCreateResource, pResource, &hr)) {
++         device->device.isPrimary = false;
++         device->device.hRTResource = NULL;
++         mtx_unlock(&device->CreateResourceMtx);
++         if (FAILED(hr)) {
++            SpesDestroySpecial(device, pResource);
++            pipe_resource_reference(&pResource->resource, NULL);
++            free(pResource->transfers);
++            memset(pResource, 0, sizeof *pResource);
++            SetError(hDevice, hr);
++         }
++         return;
++      }
++   }
++
+ #if 0
+    if (pCreateResource->pPrimaryDesc) {
+       pCreateResource->pPrimaryDesc->DriverFlags = DXGI_DDI_PRIMARY_DRIVER_FLAG_NO_SCANOUT;
+@@ -558,6 +576,7 @@ DestroyResource(D3D10DDI_HDEVICE hDevice,       // IN
+       }
+    }
+    free(pResource->transfers);
++   SpesDestroySpecial(CastDevice(hDevice), pResource);
+ 
+    SpesWddmDestroyAllocation(CastDevice(hDevice), pResource);
+    pipe_resource_reference(&pResource->resource, NULL);
+@@ -588,6 +607,12 @@ ResourceMap(D3D10DDI_HDEVICE hDevice,                                // IN
+    Resource *pResource = CastResource(hResource);
+    struct pipe_resource *resource = pResource->resource;
+ 
++   if (SpesMapSpecial(pResource, SubResource, pMappedSubResource)) {
++      if (!pMappedSubResource->pData)
++         SetError(hDevice, E_OUTOFMEMORY);
++      return;
++   }
++
+    unsigned usage;
+    switch (DDIMap) {
+    case D3D10_DDI_MAP_READ:
+@@ -719,6 +744,9 @@ ResourceUnmap(D3D10DDI_HDEVICE hDevice,      // IN
+    struct pipe_context *pipe = CastPipeContext(hDevice);
+    Resource *pResource = CastResource(hResource);
+ 
++   if (SpesUnmapSpecial(CastDevice(hDevice), pResource, SubResource))
++      return;
++
+    assert(SubResource < pResource->NumSubResources);
+ 
+    if (pResource->transfers[SubResource]) {
+@@ -814,6 +842,11 @@ ResourceCopy(D3D10DDI_HDEVICE hDevice,          // IN
+    struct pipe_context *pipe = pDevice->pipe;
+    Resource *pDstResource = CastResource(hDstResource);
+    Resource *pSrcResource = CastResource(hSrcResource);
++   if (SpesCopySpecial(pDevice, pDstResource, 0, 0, 0, pSrcResource, 0, NULL)) {
++      for (UINT i = 1; i < MIN2(pDstResource->NumSubResources, pSrcResource->NumSubResources); i++)
++         SpesCopySpecial(pDevice, pDstResource, i, 0, 0, pSrcResource, i, NULL);
++      return;
++   }
+    if (pDstResource->hAllocation || pSrcResource->hAllocation) {   /* SpesGpu: swapchain copies */
+       static unsigned spesCopies;
+       if (++spesCopies <= 3000)
+@@ -895,6 +928,8 @@ ResourceCopyRegion(D3D10DDI_HDEVICE hDevice,                // IN
+    struct pipe_context *pipe = pDevice->pipe;
+    Resource *pDstResource = CastResource(hDstResource);
+    Resource *pSrcResource = CastResource(hSrcResource);
++   if (SpesCopySpecial(pDevice, pDstResource, DstSubResource, DstX, DstY, pSrcResource, SrcSubResource, pSrcBox))
++      return;
+    if (pDstResource->hAllocation || pSrcResource->hAllocation) {   /* SpesGpu: swapchain copies */
+       static unsigned spesCopies;
+       if (++spesCopies <= 3000)
+@@ -1055,6 +1090,9 @@ ResourceUpdateSubResourceUP(D3D10DDI_HDEVICE hDevice,                // IN
+    Resource *pDstResource = CastResource(hDstResource);
+    struct pipe_resource *dst_resource = pDstResource->resource;
+ 
++   if (SpesUpdateSpecial(pDevice, pDstResource, DstSubResource, pDstBox, pSysMemUP, RowPitch))
++      return;
++
+    unsigned level;
+    struct pipe_box box;
+ 
+diff --git a/src/gallium/frontends/d3d10umd/Shader.cpp b/src/gallium/frontends/d3d10umd/Shader.cpp
+index b099623..6f00325 100644
+--- a/src/gallium/frontends/d3d10umd/Shader.cpp
++++ b/src/gallium/frontends/d3d10umd/Shader.cpp
+@@ -37,6 +37,7 @@
+ extern "C" bool spes_log_tgsi;   /* SpesGpu: spes_wddm.cpp */
+ #include "ShaderParse.h"
+ #include "State.h"
++#include "spes11.h"
+ #include "Query.h"
+ 
+ #include "Debug.h"
+@@ -58,9 +59,10 @@ GetPipeShaderResourceView(D3D10DDI_HSHADERRESOURCEVIEW hRenderTargetView)
+    // If it is not (resource rotated) then recreate view
+    struct pipe_sampler_view *currentSurface = pShaderResourceView->handle;
+    Resource *res = pShaderResourceView->resource;
+-   if (currentSurface->texture != res->resource) {
++   struct pipe_resource *current = SpesPlane(res, currentSurface->format);
++   if (currentSurface->texture != current) {
+       struct pipe_context *pipe = currentSurface->context;
+-      struct pipe_sampler_view *newView = pipe->create_sampler_view(pipe, res->resource, currentSurface);
++      struct pipe_sampler_view *newView = pipe->create_sampler_view(pipe, current, currentSurface);
+       pipe_sampler_view_reference(&pShaderResourceView->handle, newView);
+       pipe_sampler_view_reference(&newView, NULL);
+    }
+@@ -178,12 +180,14 @@ DeleteEmptyShader(Device *pDevice,
+  * ----------------------------------------------------------------------
+  */
+ 
+-static void
+-SetConstantBuffers(enum pipe_shader_type shader_type,    // IN
+-                   D3D10DDI_HDEVICE hDevice,             // IN
+-                   UINT StartBuffer,                     // IN
+-                   UINT NumBuffers,                      // IN
+-                   const D3D10DDI_HRESOURCE *phBuffers) // IN
++void
++SpesSetConstantBuffers(enum pipe_shader_type shader_type,
++                       D3D10DDI_HDEVICE hDevice,
++                       UINT StartBuffer,
++                       UINT NumBuffers,
++                       const D3D10DDI_HRESOURCE *phBuffers,
++                       const UINT *pFirst,    /* SpesGpu: D3D11.1 windows in constants of 16 bytes, may be NULL */
++                       const UINT *pNum)
+ {
+    Device *pDevice = CastDevice(hDevice);
+    struct pipe_context *pipe = pDevice->pipe;
+@@ -194,6 +198,15 @@ SetConstantBuffers(enum pipe_shader_type shader_type,    // IN
+       cb.buffer = CastPipeResource(phBuffers[i]);
+       cb.buffer_offset = 0;
+       cb.buffer_size = cb.buffer ? cb.buffer->width0 : 0;
++      if (cb.buffer && pFirst && pNum) {
++         if ((uint64_t)pFirst[i] * 16 < cb.buffer->width0) {
++            cb.buffer_offset = pFirst[i] * 16;
++            cb.buffer_size = (unsigned)MIN2((uint64_t)cb.buffer->width0 - cb.buffer_offset, (uint64_t)pNum[i] * 16);
++         } else {   /* completely outside: reads give 0 */
++            cb.buffer = NULL;
++            cb.buffer_size = 0;
++         }
++      }
+       pipe->set_constant_buffer(pipe,
+                                 shader_type,
+                                 StartBuffer + i + 1,
+@@ -202,6 +215,16 @@ SetConstantBuffers(enum pipe_shader_type shader_type,    // IN
+    }
+ }
+ 
++static void
++SetConstantBuffers(enum pipe_shader_type shader_type,    // IN
++                   D3D10DDI_HDEVICE hDevice,             // IN
++                   UINT StartBuffer,                     // IN
++                   UINT NumBuffers,                      // IN
++                   const D3D10DDI_HRESOURCE *phBuffers) // IN
++{
++   SpesSetConstantBuffers(shader_type, hDevice, StartBuffer, NumBuffers, phBuffers, NULL, NULL);
++}
++
+ 
+ /*
+  * ----------------------------------------------------------------------
+@@ -1243,8 +1266,8 @@ CreateShaderResourceView(
+ 
+    struct pipe_sampler_view desc;
+    memset(&desc, 0, sizeof desc);
+-   resource = CastPipeResource(pCreateSRView->hDrvResource);
+    format = FormatTranslate(pCreateSRView->Format, false);
++   resource = SpesPlane(pSRView->resource, format);
+ 
+    u_sampler_view_default_template(&desc,
+                                    resource,
+@@ -1325,8 +1348,8 @@ CreateShaderResourceView1(
+ 
+    struct pipe_sampler_view desc;
+    memset(&desc, 0, sizeof desc);
+-   resource = CastPipeResource(pCreateSRView->hDrvResource);
+    format = FormatTranslate(pCreateSRView->Format, false);
++   resource = SpesPlane(pSRView->resource, format);
+ 
+    u_sampler_view_default_template(&desc,
+                                    resource,
+diff --git a/src/gallium/frontends/d3d10umd/State.h b/src/gallium/frontends/d3d10umd/State.h
+index 47f56a1..f16d4c7 100644
+--- a/src/gallium/frontends/d3d10umd/State.h
++++ b/src/gallium/frontends/d3d10umd/State.h
+@@ -31,7 +31,10 @@
+  */
+ 
+ 
++#pragma once   /* SpesGpu */
++
+ #include "DriverIncludes.h"
++#include "util/format/u_format.h"
+ #include "pipe/p_screen.h"
+ #include "util/u_hash_table.h"
+ #include "cso_cache/cso_context.h"
+@@ -121,6 +124,7 @@ struct Device
+    BOOL vbuffers_changed;
+    
+    mtx_t CreateResourceMtx;
++   struct SpesVideo *spesVideo;    /* SpesGpu: video processor context (Video.cpp) */
+ };
+ 
+ 
+@@ -188,9 +192,22 @@ struct Resource
+    struct pipe_transfer **transfers;
+    struct pipe_stream_output_target *so_target;
+    D3DKMT_HANDLE hAllocation;       /* SpesGpu C2: WDDM allocation naming the BO (0 = none) */
++   struct pipe_resource *chroma;    /* SpesGpu: NV12, the R8G8 plane (resource is the R8 plane) */
++   uint8_t *sysmem;                 /* SpesGpu: NV12 staging textures and decoder buffers (Ddi11.cpp) */
++   UINT sysPitch, sysSize, specialW, specialH;
+ };
+ 
+ 
++/* SpesGpu: the plane of an NV12 texture that a view of this format shows, else the resource itself */
++static inline struct pipe_resource *
++SpesPlane(Resource *r, enum pipe_format format)
++{
++   if (!r)
++      return NULL;
++   return r->chroma && util_format_get_blocksize(format) == 2 ? r->chroma : r->resource;
++}
++
++
+ static inline Resource *
+ CastResource(D3D10DDI_HRESOURCE hResource)
+ {
+@@ -448,6 +465,7 @@ bool SpesWddmWanted(const D3D10DDIARG_CREATERESOURCE *pCreate);
+ void SpesWddmTemplate(struct pipe_resource *templat);
+ HRESULT SpesWddmCreateAllocation(Device *pDevice, Resource *pResource, const D3D10DDIARG_CREATERESOURCE *pCreate, bool noScanout);
+ bool SpesWddmNoFlip(void);
++DWORD SpesRegGetDword(const char *valueName, DWORD defVal);   /* HKLM\SOFTWARE\Spes\Gpu */
+ void SpesWddmDestroyAllocation(Device *pDevice, Resource *pResource);
+ struct pipe_resource *SpesWddmOpen(Device *pDevice, const D3D10DDIARG_OPENRESOURCE *pOpen, D3DKMT_HANDLE *phAllocation);
+ HRESULT SpesWddmPresent(Device *pDevice, Resource *pSrc, Resource *pDst, void *pDXGIContext);
+diff --git a/src/gallium/frontends/d3d10umd/meson.build b/src/gallium/frontends/d3d10umd/meson.build
+index e4548db..88ef2a7 100644
+--- a/src/gallium/frontends/d3d10umd/meson.build
++++ b/src/gallium/frontends/d3d10umd/meson.build
+@@ -25,7 +25,9 @@ libd3d10umd = static_library(
+     'ShaderTGSI.c',
+     'D3DKMT.cpp',
+     'gdikmt_d3dddi.cpp',
+-    'spes_wddm.cpp'
++    'spes_wddm.cpp',
++    'Ddi11.cpp',
++    'Video.cpp'
+   ),
+   c_args : _c_args_d3d10umd,
+   cpp_args : _c_args_d3d10umd,
+diff --git a/src/gallium/frontends/d3d10umd/spes_wddm.cpp b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+index 0aaf9c2..5761b04 100644
+--- a/src/gallium/frontends/d3d10umd/spes_wddm.cpp
++++ b/src/gallium/frontends/d3d10umd/spes_wddm.cpp
+@@ -284,7 +284,7 @@ SpesWddmPresent(Device *pDevice, Resource *pSrc, Resource *pDst, void *pDXGICont
+ extern "C" { bool spes_log_tgsi; }
+ static bool spes_log_on;
+ 
+-static DWORD
++DWORD
+ SpesRegGetDword(const char *valueName, DWORD defVal)
+ {
+    typedef LONG (WINAPI *PFN_RegOpenKeyExA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);

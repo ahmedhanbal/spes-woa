@@ -6,6 +6,7 @@ on:
     paths:
       - "mesa-overlay/**"
       - "tools/ci/**"
+      - "drivers/spes_venus_if.h"
       - ".github/workflows/mesa.yml"
 
 jobs:
@@ -30,6 +31,7 @@ jobs:
           git clone --depth 1 --branch viogpu_win https://gitlab.freedesktop.org/max8rr8/mesa.git mesa
           git -C mesa log --oneline -1
           if (Test-Path mesa-overlay/files) { Copy-Item -Recurse -Force mesa-overlay/files/* mesa/ }
+          Copy-Item drivers/spes_venus_if.h mesa/src/gallium/frontends/d3d10umd/
           Get-ChildItem mesa-overlay/patches/*.patch -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
             Write-Host "apply $($_.Name)"
             git -C mesa apply --whitespace=nowarn $_.FullName
