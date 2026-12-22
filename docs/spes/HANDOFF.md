@@ -293,8 +293,9 @@ Storage and boot:
 - **Restart hang and bugcheck 0x9F [measured 2026-12-22, kernel dump]:** the power IRP was held by `BthMini` above `SpesBt`, while
   `BTHport` waited for the events of HCI commands the chip no longer answered (56 commands, 34 events). `SpesBt` v0.8 answers such
   commands itself ("Hardware Failure" after 3 s, at once when the system shuts down). Three restarts in a row without a hang.
-- **Open [measured]:** about 30 s after the start the chip stops answering, with a burst of `0x00` on the UART, at the first
-  `Create_Connection` (0x0405) of Windows to a paired device. Cause [unknown]; Bluetooth is dead until the driver starts again.
+- **Chip died after about 30 s [measured 2026-12-22]:** its rails L16, L17 and L23 are off when `SpesBt` starts, and L16/L17 go off
+  again 4 s after the modem starts: only the modem voted for them. `SpesRpm` v0.11 votes for L9, L16, L17 and L23 and sets
+  `State\BtRails`; `SpesBt` v0.9 waits for that. No stray bytes and no unanswered commands since.
 - The phone has no clock while it restarts: Windows goes on from the last saved time, so event log times say nothing about how
   long a restart took. Time it from another PC.
 
@@ -346,3 +347,26 @@ Storage and boot:
 - **`SpesBt` v0.7 `0x2B` (`PANIC_STACK_SWITCH`) fix**:
   - `MEMORY.DMP` stack analysis traced `0x2B` kernel stack overflows to synchronous `IOCTL_BTHX_READ_HCI` completion inside `BthxEvtIoDeviceControl` recursing with `BTHMINI.sys` when multiple HCI events were queued.
   - Fixed in `drivers/SpesBt/bthx.c` by always queuing `IOCTL_BTHX_READ_HCI` asynchronously and draining packets on `BthxRxThreadProc` via `RxKickEvent` in a flat `O(1)`-stack loop.
+
+## 21. SIM slot and APN [measured 2026-12-22, SpesWifi v0.35]
+
+- `Services\SpesWifi\Parameters`: `SimSlot` 0 = automatic (slot 1, the other one after 60 s without a usable SIM), 1 or 2; `Apn` empty =
+  automatic. Read once per start. Spes Control writes both.
+- The modem activates slot 1 by itself. For slot 2 the driver sends UIM CHANGE_PROVISIONING_SESSION twice: off, then on for the slot.
+- The APN comes from the home network of the SIM (NAS GET_HOME_NETWORK) and `drivers/SpesModem/apn_table.h`: 1408 rows, 837 networks,
+  made by `tools/apn/mkapn.py` from GNOME's mobile-broadband-provider-info (public domain). The next row is tried when one is refused.
+- Tried: Ufone in slot 1 and Zong in slot 2, both registered with the APN from the list; ping over slot 2 works.
+- `SimEnable` = 1 with `DataEnable` = 0 crashes the modem.
+
+## 22. microSD card [measured 2026-12-22, SpesSd v0.4, SpesRpm v0.12]
+
+- SDHC2 `0x04784000`, sdhci-msm v5. `drivers/SpesSd` is a StorPort virtual miniport (`Root\SpesSd`), polled, ADMA2 through one buffer below
+  4 GB. 4 bit, High Speed, 50 MHz, 3 V signals. UHS (1.8 V, tuning) is not written.
+- `SpesRpm` switches L22 (card) and L5 (pads) off and on again, votes L7, and sets `State\SdRails`; without that `SpesSd` does not start.
+- A full controller reset does not finish until its "bus off" power request is answered (`PWRCTL_CTL`). At 400 kHz status bits clear
+  slowly: wait until they are gone before the next command.
+- At every start 192 KB are read with and without DMA and compared; DMA is only used when they match.
+- Speed: 19 MB/s read, 14.5 MB/s write (16 GB card); 3.8 MB/s with 4 KB reads. Written files were compared after a restart of the card, both ways.
+- Windows keeps "internal" disks offline to protect the Android partitions. The driver reports the card as removable, so it is not caught.
+- Not tried: taking the card out and putting it in while Windows runs, cards of 2 GB or less, UHS cards.
+- `Parameters`: `ReadOnly`, `Dma`, `Starting` (guard: 1 after a start that did not finish, then the hardware is left alone).

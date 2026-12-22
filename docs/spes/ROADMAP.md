@@ -23,7 +23,10 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Remove the unknown device `ACPI\SSDE` (dummy entry of the UEFI project, harmless) with the next menu build
 - [x] Sleep / display-off: OLED off on power lock (`powerlock.exe`) and idle timeout (2 min battery / 5 min AC), wakes cleanly via `SpesGpuW` `BlPanel` without `0x14F`
 - [x] Sensors: ADSP sensors hub (`sscrpcd.exe` over FastRPC), auto-brightness (`ambient_light`) and auto-rotation (`accel` + `SpesGpuW` v0.47.1 rotation) with toggles
-- [ ] Spes Control (`tools/control`, `14-control.cmd`): one app for restarts, brightness, rotation and GPU switches. Written, starts on the phone, buttons not tried there yet
+- [x] Spes Control (`tools/control`, `14-control.cmd`): one app for brightness, rotation, SIM and APN, GPU switches and restarts; part of fresh installs
+- [x] SIM slot choice and automatic APN for 837 networks (`SpesWifi` v0.35)
+- [x] microSD card (`SpesSd`, `15-sdcard.cmd`): 19 MB/s read, 14 MB/s write. Swapping cards while Windows runs is not tried
+- [ ] Phone calls
 - [x] Bluetooth: WCN3950 over QUP0 SE3 3 Mbps UART (`SpesBt` BTHX `MS_BTHX_BTHMINI`, inbox Windows Bluetooth stack: scanning, pairing, OBEX file transfer)
 
 ## Later, hard
@@ -31,8 +34,8 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Mobile data: 4G LTE over IPA v4.2 / GSI v4.0 QMAP data plane (`SpesWifi` v0.32 `\Device\SpesWwan` bridge) + `SpesWwan` NetAdapterCx 2.2 Ethernet/DHCP/ARP virtual gateway (`Mobile Data` adapter, verified live on Ufone 4G LTE with ping, HTTPS, and browsing)
 - [x] Hardware video decode: Qualcomm Venus AR50_LITE VPU (`SpesVenus` v0.6 HFI v4 split DPB/OPB -> linear NV12) + Windows Media Foundation decoder MFT (`SpesVenusMft.dll`, H.264/HEVC/VP9 verified via `tvenus` & `mftest`; Edge/UWP Media Player need D3D11/DXVA2 GPU integration below)
 - [x] GPU OpenGL ICD (Mesa Freedreno `a610` WGL over `SpesGpuW` `fd_wddm`) — hardware OpenGL for apps, emulators, VLC/mpv (works 2026-12-17: FD610, OpenGL 4.6, GDI present; install with `12-opengl.cmd` + restart; plan: `docs/spes/P11_graphics_apis.md`)
-- [ ] GPU Vulkan ICD (Mesa Turnip `a610` over `SpesGpuW` WDDM) — hardware Vulkan (+ DXVK for D3D9/10/11 apps & games) — written and builds, phone test open
-- [ ] GPU D3D11 UMD + D3D11 Video / DXVA2 (`ID3D11VideoDevice` backed by `SpesVenus`, for all apps) — hardware 3D & video decode; written and builds, phone test open. Edge itself refuses the unsigned driver DLL and stays on software
+- [x] GPU Vulkan ICD (Mesa Turnip `a610` over `SpesGpuW` WDDM) — hardware Vulkan (+ DXVK for D3D9/10/11 apps & games) — `run-tests.ps1` passes on the phone
+- [x] GPU D3D11 UMD + D3D11 Video / DXVA2 (`ID3D11VideoDevice` backed by `SpesVenus`, for all apps) — hardware 3D & video decode; `run-tests.ps1` passes on the phone. Video decoding is still slow (about 21 fps at 720p). Edge itself refuses the unsigned driver DLL and stays on software
 - [ ] Full sleep / Modern Standby (S0ix) deep idle (needs PEP / driver D3 resume)
 - [ ] Fingerprint sensor (`fpc1020`, `androidboot.fpsensor=fpc`, SPI + TrustZone)
 - [ ] Camera (very hard, may never work)

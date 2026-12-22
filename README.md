@@ -92,7 +92,7 @@ spes-woa/
 │   ├── SpesTouch/  SpesDisplay/  SpesBacklight/  SpesButtons/
 │   ├── SpesBattery/              max77729.c for spes; the topaz files next to it are not built
 │   ├── SpesCpu/  SpesRpm/  SpesGpu/  SpesGpuW/  SpesWifi/  SpesModem/
-│   └── SpesAudio/  SpesSpeaker/  SpesBt/
+│   └── SpesAudio/  SpesSpeaker/  SpesBt/  SpesSd/
 ├── mesa-overlay/                 Mesa freedreno WDDM overlay and patches (spesgpu_*)
 ├── tools/
 │   ├── android/spes_dump.sh      root script: DT, iomem, partitions, buses, power/touch/display info
