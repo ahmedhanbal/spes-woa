@@ -4,7 +4,7 @@
     build-ufs.ps1 -Gpt <folder> -Out <folder> -Iso E:\ -Drivers <folder> -Hives <folder> [-Extra <folder>]
   <Gpt>: primary.bin and backup.bin, the phone's partition table as made by gpt.py image. The images are built in a virtual
   disk with the same table (4096-byte sectors), so the boot entry names the right disk and partitions.
-  <Drivers> holds SpesTouch\, <Hives> SYSTEM and SOFTWARE edited with hive.py internal, <Extra> goes to C:\spes\install.
+  <Drivers> holds SpesTouch\ and SpesControl\, <Hives> SYSTEM and SOFTWARE edited with hive.py internal, <Extra> goes to C:\spes\install.
 #>
 param([Parameter(Mandatory)][string]$Gpt, [Parameter(Mandatory)][string]$Out, [string]$Iso = 'E:\',
       [Parameter(Mandatory)][string]$Drivers, [Parameter(Mandatory)][string]$Hives, [string]$Extra, [int]$Index = 2)

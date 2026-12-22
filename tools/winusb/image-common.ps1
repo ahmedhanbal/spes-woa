@@ -139,6 +139,7 @@ function Test-Source($wim, $Index, $Drivers, $Hives) {
     foreach ($f in 'SpesTouch.inf', 'SpesTouch.sys', 'spestouch.cat', 'devcon.exe', 'spes-woa-test.cer') {
         if (-not (Test-Path "$Drivers\SpesTouch\$f")) { throw "missing $f" }
     }
+    if (-not (Test-Path "$Drivers\SpesControl\SpesControl.exe")) { throw 'missing SpesControl\SpesControl.exe (CI artifact SpesControl)' }
     foreach ($f in 'SYSTEM', 'SOFTWARE') { if (-not (Test-Path "$Hives\$f")) { throw "missing hive $f" } }
     $img
 }
@@ -154,6 +155,8 @@ function Install-Files($wim, $Index, $w, $s, $Drivers, $Hives) {
     }
     New-Item -ItemType Directory -Force "$w\spes", "$w\Windows\Panther", "$s\EFI\Microsoft\Boot", "$s\EFI\BOOT" | Out-Null
     Copy-Item -Recurse -Force "$Drivers\SpesTouch" "$w\spes\"
+    New-Item -ItemType Directory -Force "$w\Windows\System32\spes" | Out-Null
+    Copy-Item -Force "$Drivers\SpesControl\SpesControl.exe" "$w\Windows\System32\spes\"      # setup.cmd makes the shortcuts
     Copy-Item -Force "$PSScriptRoot\setup.cmd" "$w\spes\"
     Copy-Item -Force "$PSScriptRoot\unattend.xml" "$w\Windows\Panther\unattend.xml"
     # bcdboot of an x64 host fails for an ARM64 image (193, bad exe format): copy the files, the BCD follows in step 5
