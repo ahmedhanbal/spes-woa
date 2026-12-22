@@ -177,12 +177,12 @@ BOOLEAN SdhcCardDetect(VOID)
 }
 
 /* The core asks for power changes and waits for the answer (sdhci_msm_pwr_irq); the rails are always on here */
-static VOID PowerAck(VOID)
+static ULONG PowerAck(VOID)
 {
     ULONG st = Rd(g_Hc, V_PWR_STATUS) & 0xFu, ack = 0, i;
 
     if (st == 0) {
-        return;
+        return 0;
     }
     for (i = 0; i < 10; i++) {
         Wr(g_Hc, V_PWR_CLEAR, st);
@@ -195,14 +195,52 @@ static VOID PowerAck(VOID)
     if (st & 0xCu) { ack |= 4u; }           /* pad voltage: done */
     Wr(g_Hc, V_PWR_CTL, ack);
     KeStallExecutionProcessor(10);
+    return st;
+}
+
+/* Answers the core until it has asked for one of Want */
+static BOOLEAN PowerWait(ULONG Want, ULONG Ms)
+{
+    ULONGLONG end = NowMs() + Ms;
+
+    do {
+        if (PowerAck() & Want) {
+            return TRUE;
+        }
+        SleepMs(1);
+    } while (NowMs() < end);
+    return FALSE;
+}
+
+/* The status bits clear slowly at 400 kHz (SDHCI_QUIRK2_SLOW_INT_CLR): an old bit must not end the next command */
+static VOID ClearInt(ULONG Bits)
+{
+    ULONG i;
+
+    for (i = 0; i < 200; i++) {
+        Wr(g_Hc, R_INT, Bits);
+        KeStallExecutionProcessor(2);
+        if ((Rd(g_Hc, R_INT) & Bits & ~0x100u) == 0) {
+            return;
+        }
+    }
 }
 
 static VOID Reset(ULONG What)
 {
+    ULONG i;
+
     Wr(g_Hc, R_CLOCK, (Rd(g_Hc, R_CLOCK) & 0x00FFFFFFu) | What);
-    if (!WaitReg(g_Hc, R_CLOCK, What, 0, 50)) {
-        SdLog("reset %08x does not finish\n", What);
+    for (i = 0; i < 2000; i++) {
+        if ((Rd(g_Hc, R_CLOCK) & What) == 0) {
+            return;
+        }
+        if (What == RST_ALL) {
+            (VOID)PowerAck();               /* a full reset waits for the answer to "bus off" */
+        }
+        KeStallExecutionProcessor(10);
     }
+    SdLog("reset %08x does not finish\n", What);
 }
 
 /* Source clock from the GCC, divider in the controller off (as sdhci-msm does) */
@@ -238,7 +276,7 @@ static NTSTATUS Command(ULONG Op, ULONG Arg, ULONG Flags, ULONG Mode, ULONG *Res
     if (!WaitReg(g_Hc, R_STATE, wait, 0, 1000)) {
         return STATUS_DEVICE_BUSY;
     }
-    Wr(g_Hc, R_INT, 0xFFFFFFFFu);
+    ClearInt(0xFFFFFFFFu);
     Wr(g_Hc, R_ARG, Arg);
     Wr(g_Hc, R_CMD, Mode | (((Op << 8) | Flags) << 16));
     {
@@ -256,10 +294,14 @@ static NTSTATUS Command(ULONG Op, ULONG Arg, ULONG Flags, ULONG Mode, ULONG *Res
         }
     }
     if ((st & INT_ERR) != 0 || (st & INT_CMD) == 0) {
+        static ULONG logged;
+        if (++logged <= 40) {
+            SdLog("CMD%u arg %08x: status %08x state %08x resp %08x\n", Op, Arg, st, Rd(g_Hc, R_STATE), Rd(g_Hc, R_RESP));
+        }
         Reset(RST_CMD | RST_DATA);
         return (st & 0x00010000u) || st == 0 ? STATUS_IO_TIMEOUT : STATUS_IO_DEVICE_ERROR;
     }
-    Wr(g_Hc, R_INT, INT_CMD);
+    ClearInt(INT_CMD);
     if (Resp != NULL) {
         Resp[0] = Rd(g_Hc, R_RESP);
         if ((Flags & 3u) == 1u) {
@@ -436,14 +478,16 @@ NTSTATUS SdhcCardInit(SD_CARD *Card)
     Wr(g_Hc, V_SPEC, V_SPEC_POR | V_PAD_SW_EN);             /* pads at 3 V */
     Wr(g_Hc, V_DLL_CONFIG, Rd(g_Hc, V_DLL_CONFIG) | (3u << 29));   /* DLL reset and off: only for more than 100 MHz */
     Wr(g_Hc, V_PWR_MASK, 0xFu);
-    PowerAck();
+    (VOID)PowerAck();
     Wr(g_Hc, R_SIG_EN, 0);                                  /* no interrupts, polled */
     Wr(g_Hc, R_INT_EN, 0x07FF003Fu);
     Wr(g_Hc, R_HOST2, 0);
     power = (Rd(g_Hc, R_CAPS) & (1u << 24)) ? HOST_PWR_33 : HOST_PWR_30;
     Wr(g_Hc, R_HOST, power);
+    if (!PowerWait(2u, 50)) {
+        SdLog("no power request from the controller: pwr %08x host %08x\n", Rd(g_Hc, V_PWR_STATUS), Rd(g_Hc, R_HOST));
+    }
     SleepMs(5);
-    PowerAck();
     SetClock(400000);
     SleepMs(5);
 

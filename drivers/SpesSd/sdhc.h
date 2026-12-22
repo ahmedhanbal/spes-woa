@@ -9,7 +9,7 @@
 #include <ntstrsafe.h>
 #include "../spes_cfg.h"
 
-#define SD_VERSION  "v0.1"
+#define SD_VERSION  "v0.2"
 #define SD_PARAMS   SPES_SVC_PARAMS(L"SpesSd")
 #define SD_BLOCK    512u
 
