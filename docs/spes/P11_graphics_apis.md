@@ -1,4 +1,9 @@
-# P11: OpenGL, Vulkan and Direct3D 11 for apps (plan, 2026-12-17)
+# P11: OpenGL, Vulkan and Direct3D 11 for apps
+
+> **State 2026-12-22:** the code for all stages is written and builds in CI. Only OpenGL (stage A) has run on the phone; everything
+> else below is untested. The per-app limits (`UmdDwmOnly`, `UmdAllowList`) are gone: every process may use the GPU driver.
+> Install: `13-graphics.cmd`, undo: `undo-graphics.cmd` (`tools/winusb/install`). See "What was built" at the end. The stages are the
+> plan of 2026-12-17.
 
 Roadmap items "GPU OpenGL ICD", "GPU Vulkan ICD" and "GPU D3D11 UMD + D3D11 Video / DXVA2". Written from the code only; nothing
 here was tried on the phone yet. Older topaz notes on the same question: `docs/reference-topaz/P10_opengl_vulkan.md`.
@@ -76,8 +81,12 @@ UWP player want `ID3D11VideoDevice`, i.e. the D3D11 video DDIs in the UMD, backe
 | A1 WGL target on freedreno | **works on the phone 2026-12-17** [measured]: `glinfo` reports vendor freedreno, renderer FD610, OpenGL 4.6 Compatibility, GLSL 4.60, Mesa 24.3.0-devel (CI run 50015657170) |
 | A2 GDI present | works [measured]: test picture read back correctly; 64.7 fps clear+swap in a 320x320 window (CPU copy per frame) |
 | A3 registration | installed with `12-opengl.cmd`; **needs a restart** - dxgkrnl reads `OpenGLDriverName` only when the adapter starts (before the restart `D3DKMTQueryAdapterInfo(KMTQAITYPE_UMOPENGLINFO)` returned an empty name and apps got GDI Generic); not in the INF yet |
-| B1 `UmdAllowList` | builds (patch 0006), not tried |
-| A4, A5, B2, B3, C, D | open |
+| B1, B3 all processes | patch 0009, not tried. Edge keeps WARP: its GPU process loads only DLLs signed by Microsoft [measured] |
+| B D3D11.1 interface | `Ddi11.cpp`, patch 0011, builds, not tried |
+| C Vulkan (Turnip) | patch 0010 + `tu_knl_wddm.cc`, builds, not tried |
+| C6 DXVK | builds (CI `dxvk.yml`), per app, not tried |
+| D video decoding | `Video.cpp` + decode order in `SpesVenus`, builds, not tried |
+| A5, B2 | open |
 
 Mesa patches for stage A: 0005 (wgl target), 0007 (Mesa's C++ `float16_t` clashes with clang's ARM64 `arm_neon.h`; renamed
 `mesa_float16_t`), 0008 (`util/strndup.h` steps aside for the shim's `fd_wddm_strndup`).
@@ -93,3 +102,28 @@ Files ready on the PC in `D:\Extras\spes-images\gl-test` (DLLs from CI run 50015
 3. Run `glinfo.exe` in the signed-in session (not over SSH directly: use a scheduled task with an interactive logon). Expect renderer
    "FD610" or similar, "RESULT: hardware OpenGL drew correctly", and a low fps number (CPU copy per frame).
 4. Logs: `C:\Windows\Logs\spes\wgl-<pid>.log`, KMD log as usual. If anything breaks: `undo-opengl.cmd`.
+
+## What was built (2026-12-22)
+
+Registry values in `HKLM\SOFTWARE\Spes\Gpu` (read when a process starts):
+
+| Value | Default | Meaning |
+|---|---|---|
+| `UmdEnable`, `WglEnable`, `VkEnable` | 1 | 0 turns Direct3D, OpenGL or Vulkan off |
+| `D3D11Ddi` | 0 (installer: 1) | 1: Direct3D 11.1 driver interface with video for all apps but `dwm.exe`; 2: also for `dwm.exe`; 0: Direct3D 10 interface as before |
+| `VkConform` | 0 | 0: Turnip reports Vulkan 1.3 although this GPU has not passed the conformance test for it (DXVK needs 1.3); 1: only what it is conformant for |
+| `UmdLog` | 0 | 1: logs in `C:\Windows\Logs\spes` |
+
+- **Direct3D 11.** The feature level stays 10_0. The 11.1 interface adds what the runtime offers only with it: `ID3D11VideoDevice`,
+  constant buffer offsets, `ClearView`, overlapping copies. Feature level 11 games: DXVK, its DLLs next to the game's exe.
+- **Vulkan.** One queue, frames reach the window through a CPU copy (like OpenGL). Registered in
+  `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`; the loader `vulkan-1.dll` comes with it. ARM64 apps only.
+- **Video.** DXVA H.264 (progressive, 8 bit) and VP9 profile 0 up to 1920x1088. Venus wants whole streams, DXVA has no SPS and PPS:
+  both are written again from the picture parameters. One video at a time (`SpesVenus` has one session); a second one falls back to
+  software. Limits [from the code]: no interlaced H.264, no `pic_order_cnt_type` 1 with offsets, NV12 textures cannot be shared
+  between processes, hidden VP9 frames show the picture before them if an app displays them later. HEVC stays with
+  `SpesVenusMft.dll`: DXVA does not hand over the reference picture sets that Venus needs.
+- **Shutdown.** Driver threads stop at the shutdown notification and power-down waits are bounded. Meant against
+  `DRIVER_POWER_STATE_FAILURE` (0x9F); which driver caused it is not proven.
+
+Tests: `glinfo.exe`, `vktest.exe`, `d3dtest.exe`, `vidtest.exe [in.mp4 out.bmp]`.

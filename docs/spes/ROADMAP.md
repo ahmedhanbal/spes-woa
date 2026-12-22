@@ -30,8 +30,8 @@ buttons, stereo speakers, headphone jack (output, inline mic, and plug detection
 - [x] Mobile data: 4G LTE over IPA v4.2 / GSI v4.0 QMAP data plane (`SpesWifi` v0.32 `\Device\SpesWwan` bridge) + `SpesWwan` NetAdapterCx 2.2 Ethernet/DHCP/ARP virtual gateway (`Mobile Data` adapter, verified live on Ufone 4G LTE with ping, HTTPS, and browsing)
 - [x] Hardware video decode: Qualcomm Venus AR50_LITE VPU (`SpesVenus` v0.6 HFI v4 split DPB/OPB -> linear NV12) + Windows Media Foundation decoder MFT (`SpesVenusMft.dll`, H.264/HEVC/VP9 verified via `tvenus` & `mftest`; Edge/UWP Media Player need D3D11/DXVA2 GPU integration below)
 - [x] GPU OpenGL ICD (Mesa Freedreno `a610` WGL over `SpesGpuW` `fd_wddm`) — hardware OpenGL for apps, emulators, VLC/mpv (works 2026-12-17: FD610, OpenGL 4.6, GDI present; install with `12-opengl.cmd` + restart; plan: `docs/spes/P11_graphics_apis.md`)
-- [ ] GPU Vulkan ICD (Mesa Turnip `a610` over `SpesGpuW` WDDM) — hardware Vulkan (+ DXVK for D3D9/10/11 apps & games)
-- [ ] GPU D3D11 UMD + D3D11 Video / DXVA2 (`ID3D11VideoDevice` backed by `SpesVenus`, lifting `UmdDwmOnly`) — native hardware 3D & video decode in Edge (`edge://gpu`) and UWP Windows Media Player
+- [ ] GPU Vulkan ICD (Mesa Turnip `a610` over `SpesGpuW` WDDM) — hardware Vulkan (+ DXVK for D3D9/10/11 apps & games) — written and builds, phone test open
+- [ ] GPU D3D11 UMD + D3D11 Video / DXVA2 (`ID3D11VideoDevice` backed by `SpesVenus`, for all apps) — hardware 3D & video decode; written and builds, phone test open. Edge itself refuses the unsigned driver DLL and stays on software
 - [ ] Full sleep / Modern Standby (S0ix) deep idle (needs PEP / driver D3 resume)
 - [ ] Fingerprint sensor (`fpc1020`, `androidboot.fpsensor=fpc`, SPI + TrustZone)
 - [ ] Camera (very hard, may never work)
