@@ -245,7 +245,7 @@ class Card : Panel {
 class MainForm : Form {
   const string Sensors = "spessensors.exe", Boot = "spesboot.exe", UserKey = @"Software\Spes";
   readonly Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Look.Back };
-  readonly Card[] cards;
+  readonly Card[] cards; readonly Tile[] tabs; readonly Panel bar = new Panel { Dock = DockStyle.Top, BackColor = Look.Back }; int tab;
   readonly Slider slider = new Slider();
   readonly Label percent = new Label { TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Text }, status = new Label { ForeColor = Look.Dim, TextAlign = ContentAlignment.MiddleLeft };
   readonly Switch autoBright = new Switch("Auto brightness", null), autoRotate = new Switch("Auto rotate", null);
@@ -266,7 +266,7 @@ class MainForm : Form {
     ClientSize = new Size(Math.Min(Look.S(460), area.Width), Math.Min(Look.S(800), area.Height - Look.S(40)));
     StartPosition = FormStartPosition.CenterScreen; MinimumSize = new Size(Look.S(300), Look.S(300));
 
-    var restart = new Card("Restart");
+    var restart = new Card("Restart and shut down");
     var android = new Tile("Android", () => Launch(Boot, "android")); var fox = new Tile("OrangeFox", () => Launch(Boot, "recovery"));
     android.Enabled = fox.Enabled = Find(Boot) != null;
     restart.Row(52, new Tile("Windows", () => Shutdown("/r", "Restart Windows")), android, fox);
@@ -296,8 +296,13 @@ class MainForm : Form {
     gpu.Row(48, new Tile("All on", () => AllGpu(true)), new Tile("All off", () => AllGpu(false)), save);
     gpu.Row(36, status);
 
-    cards = new[] { restart, display, phone, gpu };
-    scroll.Controls.AddRange(cards); Controls.Add(scroll);
+    // one section at a time; restarts last and out of the way of the others
+    cards = new[] { display, phone, gpu, restart };
+    var titles = new[] { "Display", "Mobile", "Graphics", "Power" }; tabs = new Tile[cards.Length];
+    for (int i = 0; i < tabs.Length; i++) { int n = i; tabs[i] = new Tile(titles[i], () => ShowTab(n)); }
+    bar.Controls.AddRange(tabs); bar.Height = Look.S(64);
+    scroll.Controls.AddRange(cards); Controls.Add(scroll); Controls.Add(bar);
+    ShowTab(0);
     scroll.ClientSizeChanged += (s, e) => Arrange();
 
     slider.Enabled = false; percent.Text = "Brightness";
@@ -327,19 +332,22 @@ class MainForm : Form {
     SetBounds(Math.Max(a.X, Math.Min(Left, a.Right - w)), Math.Max(a.Y, Math.Min(Top, a.Bottom - h)), w, h);
   }
 
-  // one column upright, two when the phone is turned
+  void ShowTab(int n) {
+    tab = n;
+    for (int i = 0; i < cards.Length; i++) { cards[i].Visible = i == n; tabs[i].Selected = i == n; }
+    scroll.AutoScrollPosition = Point.Empty; Arrange();
+  }
+
   void Arrange() {
-    if (cards == null) return;
-    int gap = Look.S(10), full = scroll.ClientSize.Width, cols = full >= Look.S(700) ? 2 : 1, w = (full - gap * (cols + 1)) / cols;
-    if (w < 50) return;
-    var at = scroll.AutoScrollPosition; int left = gap, right = gap;
+    if (cards == null || tabs == null) return;
+    int gap = Look.S(10), full = scroll.ClientSize.Width, w = Math.Min(full - gap * 2, Look.S(700)), each = (ClientSize.Width - gap * (tabs.Length + 1)) / tabs.Length;
+    if (w < 50 || each < 10) return;
+    for (int i = 0; i < tabs.Length; i++) tabs[i].SetBounds(gap + i * (each + gap), gap, each, bar.Height - gap * 2);
+    var at = scroll.AutoScrollPosition;
     scroll.SuspendLayout();
-    foreach (var c in cards) {
-      bool second = cols == 2 && Array.IndexOf(cards, c) >= 2; int h = c.Arrange(w);
-      c.Location = new Point(gap + (second ? w + gap : 0) + at.X, (second ? right : left) + at.Y);
-      if (second) right += h + gap; else left += h + gap;
-    }
-    scroll.AutoScrollMinSize = new Size(0, Math.Max(left, right));
+    int h = cards[tab].Arrange(w);
+    cards[tab].Location = new Point((full - w) / 2 + at.X, at.Y);
+    scroll.AutoScrollMinSize = new Size(0, h + gap);
     scroll.ResumeLayout();
   }
 
