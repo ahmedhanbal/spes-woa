@@ -1,0 +1,57 @@
+;
+; SpesSd.inf - microSD card slot of the Redmi Note 11 (spes, SM6225): StorPort virtual miniport
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = SCSIAdapter
+ClassGuid   = {4d36e97b-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = SpesSd.cat
+DriverVer   = ; set by stampinf
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+SpesSd.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = SpesSd_Device, Root\SpesSd
+
+[SpesSd_Device.NT]
+CopyFiles = SpesSd_CopyFiles
+
+[SpesSd_CopyFiles]
+SpesSd.sys
+
+[SpesSd_Device.NT.Services]
+AddService = SpesSd, 0x00000002, SpesSd_Service
+
+[SpesSd_Service]
+DisplayName    = %ServiceName%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\SpesSd.sys
+LoadOrderGroup = SCSI Miniport
+AddReg         = SpesSd_AddReg
+
+[SpesSd_AddReg]
+HKR,Parameters,Starting,0x00010001,0          ; an installation clears the start guard
+HKR,Parameters,ReadOnly,0x00010003,0
+HKR,Parameters,BusType,0x00010001,0x0000000C  ; BusTypeSd
+
+[Strings]
+ProviderName     = "spes-woa"
+ManufacturerName = "spes-woa"
+DiskName         = "SpesSd Installation Disk"
+DeviceDesc       = "microSD card slot (Redmi Note 11)"
+ServiceName      = "SpesSd"

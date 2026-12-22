@@ -43,10 +43,12 @@
  * v0.11: the rails of the Bluetooth half of the WCN3950, as bluetooth-power.c votes them (DT bt_wcn3990: io L9,
  * xtal L16, core L17, pa L23). Without a vote of ours they follow the modem, which switches L16/L17/L23 on seconds
  * after SpesBt starts and off again in between. BtRails in the State key tells SpesBt that they are on.
+ * v0.12: the rails of the microSD card (DT sdhci@4784000: vdd L22, vdd-io L5, pad bias L7), off and on again so that the card
+ * starts with 3 V signals. SdRails in the State key tells SpesSd.
  */
 #include "driver.h"
 
-#define SPES_RPM_VERSION   "v0.11"
+#define SPES_RPM_VERSION   "v0.12"
 #define RPM_PARAMS         SPES_SVC_PARAMS(L"SpesRpm")
 
 #define MSG_RAM_PA          0x045F0000ULL
@@ -396,6 +398,33 @@ static VOID BtRails(PDEVICE_CONTEXT Ctx)
     }
 }
 
+static BOOLEAN Ldo(PDEVICE_CONTEXT Ctx, ULONG Id, ULONG Uv, ULONG On)
+{
+    ULONG set;
+    BOOLEAN ok = TRUE;
+
+    for (set = RPM_ACTIVE_SET; set <= RPM_SLEEP_SET; set++) {
+        ok = ok && (On == 0 || RpmWrite(Ctx, set, RPM_RES_LDOA, Id, RPM_KEY_UV, Uv));
+        ok = ok && RpmWrite(Ctx, set, RPM_RES_LDOA, Id, RPM_KEY_SWEN, On);
+    }
+    LogPrint("rpm: L%u %s (%u uV, both sets): %s\n", Id, On ? "on" : "off", Uv, ok ? "OK" : "FAILED");
+    return ok;
+}
+
+static VOID SdRails(PDEVICE_CONTEXT Ctx)
+{
+    BOOLEAN ok = Ldo(Ctx, 22, 2960000, 0) && Ldo(Ctx, 5, 2960000, 0);
+
+    SleepMs(100);                           /* the card's supply has to fall below 0.5 V */
+    ok = Ldo(Ctx, 7, 1256000, 1) && ok;
+    ok = Ldo(Ctx, 5, 2960000, 1) && ok;
+    ok = Ldo(Ctx, 22, 2960000, 1) && ok;
+    SleepMs(10);
+    if (ok) {
+        PublishState(L"SdRails", 1);
+    }
+}
+
 static VOID Link(PDEVICE_CONTEXT Ctx)
 {
     PHYSICAL_ADDRESS pa;
@@ -443,6 +472,9 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
             LogPrint("rpm: bimc %u kHz (set %u): %s\n", BIMC_KHZ, set,
                      RpmWrite(Ctx, set, RPM_RES_MEM_CLK, 0, RPM_KEY_RATE, BIMC_KHZ) ? "OK" : "FAILED");
         }
+    }
+    if (ok && SpesRegGetDword(RPM_PARAMS, L"SdRails", 1) != 0) {
+        SdRails(Ctx);
     }
     if (ok && SpesRegGetDword(RPM_PARAMS, L"L14Enable", 1) != 0) {
         ULONG set;
