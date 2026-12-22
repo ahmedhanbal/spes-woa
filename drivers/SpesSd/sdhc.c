@@ -2,8 +2,8 @@
  * SDHC2 (0x04784000, Qualcomm sdhci-msm v5: standard SDHCI registers + vendor registers from 0x200) and the card behind it.
  * Sources: spes.dts sdhci@4784000, gcc-khaje.c, pinctrl-khaje.c, sdhci-msm.c of the stock kernel; SD Physical Layer spec.
  *
- * High Speed, 4 bit, 50 MHz, 3 V signals: no tuning and no voltage switch. Data goes through the buffer register: slower than
- * DMA, but a mistake here cannot overwrite memory. The rails (L22 card, L5 pads, L7 pad bias) are voted by SpesRpm, which also
+ * High Speed, 4 bit, 50 MHz, 3 V signals: no tuning and no voltage switch. Data goes by ADMA2 through one buffer of our own, or
+ * through the buffer register (3.5 MB/s) when a comparison of both ways at the start, or a later transfer, fails. The rails (L22 card, L5 pads, L7 pad bias) are voted by SpesRpm, which also
  * power-cycles the card: the UEFI may have left it at 1.8 V signalling, and only that brings it back to 3 V.
  */
 #include "sdhc.h"
@@ -22,6 +22,7 @@
 #define RCG_D         0x1C
 
 /* SDHCI */
+#define R_ADMA        0x58                  /* descriptor table, 64 bit */
 #define R_BLOCK       0x04                  /* size | count << 16 */
 #define R_ARG         0x08
 #define R_CMD         0x0C                  /* transfer mode | command << 16 */
@@ -52,6 +53,10 @@
 #define RST_DATA      (1u << 26)
 #define HOST_4BIT     0x02u
 #define HOST_HISPD    0x04u
+#define HOST_ADMA32   0x10u
+#define XM_DMA        0x0001u
+#define DMA_BYTES     (256u * 1024u)
+#define DMA_PIECE     (32u * 1024u)
 #define HOST_PWR_33   (0x0Fu << 8)
 #define HOST_PWR_30   (0x0Du << 8)
 
@@ -83,6 +88,10 @@
 #define STATE_TRAN    4u
 
 static volatile UCHAR *g_Hc, *g_Gcc, *g_Pads, *g_Cd;
+static UCHAR *g_Dma;                        /* data, then one page with the descriptors; uncached, below 4 GB */
+static ULONG  g_DmaPa, g_DmaErrors;
+static BOOLEAN g_DmaOn;
+BOOLEAN g_SdDmaWanted;
 
 static ULONG Rd(volatile UCHAR *B, ULONG O) { return READ_REGISTER_ULONG((volatile ULONG *)(B + O)); }
 static VOID Wr(volatile UCHAR *B, ULONG O, ULONG V) { WRITE_REGISTER_ULONG((volatile ULONG *)(B + O), V); }
@@ -95,6 +104,8 @@ static VOID SleepMs(ULONG Ms)
 }
 
 static ULONGLONG NowMs(VOID) { return KeQueryInterruptTime() / 10000ULL; }
+
+static VOID Reset(ULONG What);
 
 static volatile UCHAR *Map(ULONGLONG Pa)
 {
@@ -151,6 +162,12 @@ NTSTATUS SdhcMap(VOID)
     Wr(g_Pads, 0, v | (7u << 6) | (4u << 3) | (3u << 11) | 4u | (3u << 9));
     /* card detect: GPIO function, input, pull-up (DT) */
     Wr(g_Cd, 0, (Rd(g_Cd, 0) & ~((3u << 0) | (0xFu << 2) | (1u << 9))) | 3u);
+    if (g_Dma == NULL) {
+        PHYSICAL_ADDRESS lo = { 0 }, hi, none = { 0 };
+        hi.QuadPart = 0xFFFFFFFFLL;
+        g_Dma = (UCHAR *)MmAllocateContiguousMemorySpecifyCache(DMA_BYTES + PAGE_SIZE, lo, hi, none, MmNonCached);
+        g_DmaPa = g_Dma != NULL ? (ULONG)MmGetPhysicalAddress(g_Dma).QuadPart : 0;
+    }
     g_Hc = Map(SDHC_PA);
     if (g_Hc == NULL) {
         SdhcUnmap();
@@ -165,7 +182,15 @@ NTSTATUS SdhcMap(VOID)
 
 VOID SdhcUnmap(VOID)
 {
-    if (g_Hc != NULL)   { MmUnmapIoSpace((PVOID)g_Hc, PAGE_SIZE);   g_Hc = NULL; }
+    if (g_Hc != NULL) {
+        Reset(RST_CMD | RST_DATA);          /* no transfer into the buffer that is freed below */
+        MmUnmapIoSpace((PVOID)g_Hc, PAGE_SIZE);
+        g_Hc = NULL;
+    }
+    if (g_Dma != NULL) {
+        MmFreeContiguousMemorySpecifyCache(g_Dma, DMA_BYTES + PAGE_SIZE, MmNonCached);
+        g_Dma = NULL;
+    }
     if (g_Gcc != NULL)  { MmUnmapIoSpace((PVOID)g_Gcc, PAGE_SIZE);  g_Gcc = NULL; }
     if (g_Pads != NULL) { MmUnmapIoSpace((PVOID)g_Pads, PAGE_SIZE); g_Pads = NULL; }
     if (g_Cd != NULL)   { MmUnmapIoSpace((PVOID)g_Cd, PAGE_SIZE);   g_Cd = NULL; }
@@ -343,9 +368,9 @@ static BOOLEAN WaitBuffer(ULONG Bit, ULONG Ms)
     }
 }
 
-static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *Buf, BOOLEAN Write)
+static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *Buf, BOOLEAN Write, BOOLEAN Dma)
 {
-    ULONG mode = Write ? 0 : XM_READ, b, i, v, resp = 0;
+    ULONG mode = Write ? 0 : XM_READ, b, i, v, resp = 0, bytes = BlockSize * Count;
     NTSTATUS st;
 
     if (Count > 1) {
@@ -353,6 +378,23 @@ static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *B
     }
     if (!WaitReg(g_Hc, R_STATE, ST_CMD_BUSY | ST_DAT_BUSY, 0, 1000)) {
         return STATUS_DEVICE_BUSY;
+    }
+    if (Dma) {
+        ULONG *d = (ULONG *)(g_Dma + DMA_BYTES), off;
+
+        if (Write) {
+            RtlCopyMemory(g_Dma, Buf, bytes);
+        }
+        for (off = 0; off < bytes; off += DMA_PIECE) {
+            ULONG n = min(DMA_PIECE, bytes - off);
+            *d++ = (n << 16) | 0x21u | (off + n == bytes ? 2u : 0);     /* valid, transfer, end */
+            *d++ = g_DmaPa + off;
+        }
+        KeMemoryBarrier();
+        Wr(g_Hc, R_ADMA, g_DmaPa + DMA_BYTES);
+        Wr(g_Hc, R_ADMA + 4, 0);
+        Wr(g_Hc, R_HOST, (Rd(g_Hc, R_HOST) & ~0x18u) | HOST_ADMA32);
+        mode |= XM_DMA;
     }
     Wr(g_Hc, R_BLOCK, BlockSize | (7u << 12) | (Count << 16));
     st = Command(Op, Arg, RESP_R1 | HAS_DATA, mode, &resp);
@@ -363,7 +405,7 @@ static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *B
         Reset(RST_CMD | RST_DATA);
         return STATUS_IO_DEVICE_ERROR;
     }
-    for (b = 0; b < Count; b++) {
+    for (b = 0; !Dma && b < Count; b++) {
         if (!WaitBuffer(Write ? ST_WR_READY : ST_RD_READY, 1000)) {
             goto fail;
         }
@@ -396,6 +438,10 @@ static NTSTATUS Data(ULONG Op, ULONG Arg, ULONG BlockSize, ULONG Count, UCHAR *B
         }
     }
     Wr(g_Hc, R_INT, 0xFFFFFFFFu);
+    if (Dma && !Write) {
+        KeMemoryBarrier();
+        RtlCopyMemory(Buf, g_Dma, bytes);
+    }
     return STATUS_SUCCESS;
 
 fail:
@@ -437,7 +483,12 @@ NTSTATUS SdhcTransfer(SD_CARD *Card, ULONGLONG Block, ULONG Count, UCHAR *Buf, B
     NTSTATUS st = STATUS_IO_DEVICE_ERROR;
 
     for (tries = 0; tries < 3; tries++) {
-        st = Data(Write ? (Count > 1 ? 25u : 24u) : (Count > 1 ? 18u : 17u), arg, SD_BLOCK, Count, Buf, Write);
+        BOOLEAN dma = g_DmaOn && Count * SD_BLOCK <= DMA_BYTES;
+        st = Data(Write ? (Count > 1 ? 25u : 24u) : (Count > 1 ? 18u : 17u), arg, SD_BLOCK, Count, Buf, Write, dma);
+        if (dma && !NT_SUCCESS(st) && SdhcCardDetect() && ++g_DmaErrors >= 5) {
+            g_DmaOn = FALSE;
+            SdLog("DMA failed too often: off\n");
+        }
         if (Write || !NT_SUCCESS(st)) {
             NTSTATUS rs = CardReady(Card, 2000);
             if (NT_SUCCESS(st)) {
@@ -462,6 +513,47 @@ VOID SdhcCardOff(SD_CARD *Card)
     RtlZeroMemory(Card, sizeof(*Card));
     if (g_Hc != NULL) {
         Wr(g_Hc, R_CLOCK, Rd(g_Hc, R_CLOCK) & 0x00FF0000u);
+    }
+}
+
+/* The same 64 KB from three places, once by the processor and once by DMA */
+static VOID CheckDma(SD_CARD *Card)
+{
+    const ULONG n = 128, len = 128 * SD_BLOCK;
+    UCHAR *a = (UCHAR *)ExAllocatePool2(POOL_FLAG_NON_PAGED, len * 2, 'dSpS');
+    ULONGLONG at[3], t, q;
+    ULONG i, us[2] = { 0, 0 };
+    NTSTATUS st = STATUS_SUCCESS;
+    BOOLEAN same = TRUE;
+
+    g_DmaOn = FALSE;
+    g_DmaErrors = 0;
+    if (a == NULL || g_Dma == NULL || !g_SdDmaWanted || Card->Blocks < 3 * n) {
+        SdLog("DMA: not used\n");
+        goto out;
+    }
+    at[0] = 0; at[1] = Card->Blocks / 2; at[2] = Card->Blocks - n;
+    for (i = 0; i < 3 && same && NT_SUCCESS(st); i++) {
+        ULONG arg = Card->HighCapacity ? (ULONG)at[i] : (ULONG)(at[i] * SD_BLOCK);
+        t = KeQueryInterruptTimePrecise(&q);
+        st = Data(18, arg, SD_BLOCK, n, a, FALSE, FALSE);
+        us[0] += (ULONG)((KeQueryInterruptTimePrecise(&q) - t) / 10);
+        if (NT_SUCCESS(st)) {
+            RtlFillMemory(g_Dma, len, 0xA5);
+            t = KeQueryInterruptTimePrecise(&q);
+            st = Data(18, arg, SD_BLOCK, n, a + len, FALSE, TRUE);
+            us[1] += (ULONG)((KeQueryInterruptTimePrecise(&q) - t) / 10);
+            same = NT_SUCCESS(st) && RtlEqualMemory(a, a + len, len);
+        }
+    }
+    g_DmaOn = same && NT_SUCCESS(st);
+    SdLog("DMA: %s (%08x), 192 KB in %u us, without DMA %u us\n", g_DmaOn ? "same data, used" : "NOT used", st, us[1], us[0]);
+    if (!NT_SUCCESS(st)) {
+        (VOID)CardReady(Card, 500);
+    }
+out:
+    if (a != NULL) {
+        ExFreePoolWithTag(a, 'dSpS');
     }
 }
 
@@ -541,7 +633,7 @@ NTSTATUS SdhcCardInit(SD_CARD *Card)
     Card->Clock = 25000000;
     SetClock(Card->Clock);
     RtlZeroMemory(sw, sizeof(sw));
-    st = Data(6, 0x80FFFFF1u, 64, 1, sw, FALSE);
+    st = Data(6, 0x80FFFFF1u, 64, 1, sw, FALSE, FALSE);
     if (NT_SUCCESS(st) && (sw[16] & 0xFu) == 1) {
         Wr(g_Hc, R_HOST, power | HOST_4BIT | HOST_HISPD);
         Card->Clock = 50000000;
@@ -555,6 +647,7 @@ NTSTATUS SdhcCardInit(SD_CARD *Card)
         SdLog("card: %llu MB, %s, 4 bit, %u MHz%s, OCR %08x\n", Card->Blocks / 2048, Card->HighCapacity ? "SDHC/SDXC" : "SDSC",
               Card->Clock / 1000000, Card->WriteProtected ? ", write protected" : "", ocr);
     }
+    CheckDma(Card);
     Card->Ready = TRUE;
     return STATUS_SUCCESS;
 }

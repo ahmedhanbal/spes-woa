@@ -4,6 +4,7 @@
  *
  * Parameters (HKLM\SYSTEM\CurrentControlSet\Services\SpesSd\Parameters):
  *   ReadOnly  1 = Windows sees a write-protected card
+ *   Dma       0 = the processor copies the data instead of the controller (slow)
  *   Starting  set while the controller is started for the first time. Still set at the next start = that start never finished:
  *             the hardware is left alone until the value is 0 again.
  */
@@ -296,6 +297,7 @@ static VOID StartHardware(ADAPTER *A)
     ULONG i;
 
     A->ReadOnly = SpesRegGetDword(SD_PARAMS, L"ReadOnly", 0) != 0;
+    g_SdDmaWanted = SpesRegGetDword(SD_PARAMS, L"Dma", 1) != 0;
     SdLog("==== SpesSd " SD_VERSION "%s ====\n", A->ReadOnly ? " (read only)" : "");
     if (SpesRegGetDword(SD_PARAMS, L"Starting", 0) != 0) {
         SdLog("the last start did not finish: leaving the hardware alone (Parameters\\Starting = 0 to try again)\n");
@@ -424,8 +426,19 @@ static BOOLEAN StartIo(PVOID Ext, PSCSI_REQUEST_BLOCK Srb)
         InterlockedExchange(&g_SdQuiet, 1); /* the file systems go down: no log file from here on */
         Srb->SrbStatus = SRB_STATUS_SUCCESS;
         break;
+    case SRB_FUNCTION_PNP: {
+        /* removable: the "internal disks stay offline" policy that protects the phone's storage must not catch cards */
+        PSCSI_PNP_REQUEST_BLOCK p = (PSCSI_PNP_REQUEST_BLOCK)Srb;
+        if (p->PnPAction == StorQueryCapabilities && (p->SrbPnPFlags & SRB_PNP_FLAGS_ADAPTER_REQUEST) == 0 && p->DataBuffer != NULL &&
+            p->DataTransferLength >= sizeof(STOR_DEVICE_CAPABILITIES)) {
+            PSTOR_DEVICE_CAPABILITIES c = (PSTOR_DEVICE_CAPABILITIES)p->DataBuffer;
+            c->Removable = 1;
+            c->SurpriseRemovalOK = 1;
+        }
+        Srb->SrbStatus = SRB_STATUS_SUCCESS;
+        break;
+    }
     case SRB_FUNCTION_FLUSH:
-    case SRB_FUNCTION_PNP:
     case SRB_FUNCTION_POWER:
     case SRB_FUNCTION_RESET_BUS:
     case SRB_FUNCTION_RESET_DEVICE:
