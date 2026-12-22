@@ -469,9 +469,14 @@ NTSTATUS MsmEscape(struct spesgpu_escape *E, PVOID Owner)
         st = Submit((struct drm_msm_gem_submit *)d);
         break;
     case DRM_COMMAND_BASE + DRM_MSM_WAIT_FENCE: {
-        ULONG f = ((struct drm_msm_wait_fence *)d)->fence;
+        struct drm_msm_wait_fence *w = (struct drm_msm_wait_fence *)d;
+        ULONG f = w->fence;
+        ULONGLONG until = MAXULONGLONG;
+        if ((w->flags & SPESGPU_WAIT_FENCE_TIMEOUT) && w->timeout.tv_sec >= 0 && w->timeout.tv_sec < 0x100000000ll) {
+            until = (ULONGLONG)w->timeout.tv_sec * 10000000 + (ULONGLONG)w->timeout.tv_nsec / 100;
+        }
         KeReleaseMutex(&g_BoLock, FALSE);
-        st = HwWaitFence(f, 5000) ? STATUS_SUCCESS : HwWedged() ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_TIMEOUT;
+        st = HwWaitFenceUntil(f, until) ? STATUS_SUCCESS : HwWedged() ? STATUS_DEVICE_HARDWARE_ERROR : STATUS_TIMEOUT;
         KeWaitForSingleObject(&g_BoLock, Executive, KernelMode, FALSE, NULL);
         break;
     }

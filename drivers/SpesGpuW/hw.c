@@ -623,7 +623,7 @@ VOID VaFree(ULONGLONG Va, SIZE_T Size)
  * (a full-screen 1080x2400 primary) although GBs are free: GEM_NEW failed and DWM crash-looped.
  * DriverEntry runs early in boot, so the pool is taken then (plain Windows RAM, given back at every
  * shutdown; nothing in UEFI or on disk). Buffers >= TGPU_POOL_MIN come from the pool first; small
- * ones from MmAllocateContiguousMemory, falling back to the pool. Parameters\GpuPoolMB (default 128,
+ * ones from MmAllocateContiguousMemory, falling back to the pool. Parameters\GpuPoolMB (default 256,
  * 0 = off), 64 KB chunks tracked in an RTL_BITMAP. */
 #define TGPU_POOL_CHUNK     (64 * 1024)
 #define TGPU_POOL_MIN       (1024 * 1024)
@@ -639,7 +639,7 @@ static ULONG       g_PoolUsedChunks, g_PoolPeakChunks;
 VOID PoolInit(VOID)
 {
     PHYSICAL_ADDRESS lo, hi, bound;
-    ULONG mb = SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 128);
+    ULONG mb = SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 256);
     ULONG chunks;
 
     KeInitializeSpinLock(&g_PoolLock);
@@ -649,14 +649,14 @@ VOID PoolInit(VOID)
     lo.QuadPart = 0;
     hi.QuadPart = 0xEFFFFFFF;
     bound.QuadPart = 0;
-    for (; mb >= 16; mb /= 2) {                          /* smaller if 128 MB is not there */
+    for (; mb >= 16; mb /= 2) {                          /* smaller if 256 MB is not there */
         g_PoolVa = (PUCHAR)MmAllocateContiguousMemorySpecifyCache((SIZE_T)mb << 20, lo, hi, bound, MmWriteCombined);
         if (g_PoolVa != NULL) {
             break;
         }
     }
     if (g_PoolVa == NULL) {
-        LogPrint("pool: off (GpuPoolMB %u)\n", SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 128));
+        LogPrint("pool: off (GpuPoolMB %u)\n", SpesRegGetDword(TGPU_PARAMS, L"GpuPoolMB", 256));
         return;
     }
     g_PoolSize = (SIZE_T)mb << 20;
@@ -1292,6 +1292,40 @@ BOOLEAN HwWaitFence(ULONG Fence, ULONG TimeoutMs)
         waited++;
     }
     return TRUE;
+}
+
+/* v0.50: wait until an absolute time (100 ns units of KeQueryPerformanceCounter, the clock the user-mode shim uses). A
+   deadline that passes is no GPU hang: only waits of 5 s and more go through the hang detection of HwWaitFence. */
+BOOLEAN HwWaitFenceUntil(ULONG Fence, ULONGLONG Deadline)
+{
+    LARGE_INTEGER d;
+    ULONG spin = 0;
+
+    d.QuadPart = -2000;
+    for (;;) {
+        LARGE_INTEGER f, c;
+        ULONGLONG now;
+        if ((LONG)(HwCompletedFence() - Fence) >= 0) {
+            return TRUE;
+        }
+        if (g_Wedged) {
+            return FALSE;
+        }
+        c = KeQueryPerformanceCounter(&f);
+        now = (ULONGLONG)(c.QuadPart / f.QuadPart) * 10000000 + (ULONGLONG)(c.QuadPart % f.QuadPart) * 10000000 / f.QuadPart;
+        if (now >= Deadline) {
+            return FALSE;
+        }
+        if (Deadline - now >= 50000000) {
+            return HwWaitFence(Fence, 5000);
+        }
+        if (spin < 200) {                                /* 4 ms, then sleep: a Vulkan app may wait on several threads */
+            KeStallExecutionProcessor(20);
+            spin++;
+        } else {
+            KeDelayExecutionThread(KernelMode, FALSE, &d);
+        }
+    }
 }
 
 ULONGLONG HwTimestamp(VOID)

@@ -20,7 +20,7 @@
 #include "spesgpu_escape.h"
 #include "../spes_cfg.h"
 
-#define TGPU_VERSION        "v0.49"
+#define TGPU_VERSION        "v0.50"
 #define TGPU_POOL_TAG       'WupG'
 #define TGPU_PARAMS         SPES_SVC_PARAMS(L"SpesGpuW")
 
@@ -72,6 +72,7 @@ VOID      VaFree(ULONGLONG Va, SIZE_T Size);
 NTSTATUS  HwSubmit(const ULONGLONG *IbIova, const ULONG *IbDwords, ULONG Count, PULONG Fence);
 ULONG     HwCompletedFence(VOID);
 BOOLEAN   HwWaitFence(ULONG Fence, ULONG TimeoutMs);
+BOOLEAN   HwWaitFenceUntil(ULONG Fence, ULONGLONG Deadline);
 BOOLEAN   HwWedged(VOID);
 BOOLEAN   HwRecover(VOID);
 ULONG     HwGmemSize(VOID);
