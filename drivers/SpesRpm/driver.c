@@ -40,10 +40,13 @@
  * v0.9: with C:\spes\rpm.lpi, the LPI island rails the stock PAS driver votes for the ADSP (DT
  * remoteproc-adsp: cx-supply = pm6125_l3_level = "rwlc", mx-supply = pm6125_l2_level = "rwlm", both
  * level 0x180): key "vlvl", both sets. Suspect for the codec macros' clocks never reaching the pads.
+ * v0.11: the rails of the Bluetooth half of the WCN3950, as bluetooth-power.c votes them (DT bt_wcn3990: io L9,
+ * xtal L16, core L17, pa L23). Without a vote of ours they follow the modem, which switches L16/L17/L23 on seconds
+ * after SpesBt starts and off again in between. BtRails in the State key tells SpesBt that they are on.
  */
 #include "driver.h"
 
-#define SPES_RPM_VERSION   "v0.10"
+#define SPES_RPM_VERSION   "v0.11"
 #define RPM_PARAMS         SPES_SVC_PARAMS(L"SpesRpm")
 
 #define MSG_RAM_PA          0x045F0000ULL
@@ -353,21 +356,44 @@ static BOOLEAN RpmWrite(PDEVICE_CONTEXT Ctx, ULONG Set, ULONG Type, ULONG Id, UL
 
 static VOID IpaProbe(VOID);
 
-static VOID PublishIpaClock(ULONG Khz)
+static VOID PublishState(PCWSTR Name, ULONG Value)
 {
     UNICODE_STRING key = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\SpesRpm\\State");
-    UNICODE_STRING val = RTL_CONSTANT_STRING(L"IpaClockKhz");
+    UNICODE_STRING val;
     OBJECT_ATTRIBUTES oa;
     HANDLE h;
     NTSTATUS st;
 
+    RtlInitUnicodeString(&val, Name);
     InitializeObjectAttributes(&oa, &key, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     st = ZwCreateKey(&h, KEY_SET_VALUE, &oa, 0, NULL, REG_OPTION_VOLATILE, NULL);
     if (NT_SUCCESS(st)) {
-        st = ZwSetValueKey(h, &val, 0, REG_DWORD, &Khz, sizeof(Khz));
+        st = ZwSetValueKey(h, &val, 0, REG_DWORD, &Value, sizeof(Value));
         ZwClose(h);
     }
-    LogPrint("published IpaClockKhz=%u (volatile State key): %08x\n", Khz, st);
+    LogPrint("published %ws=%u (volatile State key): %08x\n", Name, Value, st);
+}
+
+/* voltages: the lowest ones the DT allows for both the rail and Bluetooth; the RPM takes the highest vote (modem) */
+static VOID BtRails(PDEVICE_CONTEXT Ctx)
+{
+    static const struct { ULONG Id, Uv; } r[] = {
+        { 9, 1700000 }, { 16, 1700000 }, { 17, 1304000 }, { 23, 3200000 },
+    };
+    ULONG i, set;
+    BOOLEAN all = TRUE;
+
+    for (i = 0; i < RTL_NUMBER_OF(r); i++) {
+        for (set = RPM_ACTIVE_SET; set <= RPM_SLEEP_SET; set++) {
+            BOOLEAN ok = RpmWrite(Ctx, set, RPM_RES_LDOA, r[i].Id, RPM_KEY_UV, r[i].Uv) &&
+                         RpmWrite(Ctx, set, RPM_RES_LDOA, r[i].Id, RPM_KEY_SWEN, 1);
+            LogPrint("rpm: Bluetooth rail L%u %u uV on (set %u): %s\n", r[i].Id, r[i].Uv, set, ok ? "OK" : "FAILED");
+            all = all && ok;
+        }
+    }
+    if (all) {
+        PublishState(L"BtRails", 1);
+    }
 }
 
 static VOID Link(PDEVICE_CONTEXT Ctx)
@@ -402,7 +428,10 @@ static VOID Link(PDEVICE_CONTEXT Ctx)
     ok = RpmWrite(Ctx, RPM_ACTIVE_SET, RPM_RES_IPA_CLK, 0, RPM_KEY_RATE, IPA_CLK_KHZ);
     LogPrint("rpm: IPA clock %u kHz (active set): %s\n", IPA_CLK_KHZ, ok ? "OK" : "FAILED");
     if (ok) {
-        PublishIpaClock(IPA_CLK_KHZ);
+        PublishState(L"IpaClockKhz", IPA_CLK_KHZ);
+    }
+    if (ok && SpesRegGetDword(RPM_PARAMS, L"BtRails", 1) != 0) {
+        BtRails(Ctx);
     }
     if (ok && SpesRegGetDword(RPM_PARAMS, L"GpuTurbo", 1) != 0) {
         ULONG set;

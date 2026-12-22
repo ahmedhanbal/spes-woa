@@ -16,7 +16,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     NTSTATUS status;
 
     LogOpen();
-    LogPrint("==== SpesBt v0.8 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport, async RX drain) ====\n");
+    LogPrint("==== SpesBt v0.9 spes (WCN3950/WCN3990 QUP0 SE3 UART + BTHX transport, async RX drain) ====\n");
 
     WDF_DRIVER_CONFIG_INIT(&config, SpesBtEvtDeviceAdd);
     config.EvtDriverUnload = SpesBtEvtDriverUnload;
@@ -76,6 +76,22 @@ NTSTATUS SpesBtEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     return status;
 }
 
+/* The chip must not be started before its rails are on: SpesRpm votes for them and then sets State\BtRails */
+static VOID WaitForRails(VOID)
+{
+    ULONG ms;
+
+    for (ms = 0; ms < 3000; ms += 50) {
+        if (SpesRegGetDword(L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\SpesRpm\\State", L"BtRails", 0) != 0) {
+            LogPrint("rails: on after %u ms\n", ms);
+            UartSleepMs(50);
+            return;
+        }
+        UartSleepMs(50);
+    }
+    LogPrint("rails: no vote from SpesRpm in %u ms, starting anyway\n", ms);
+}
+
 NTSTATUS SpesBtEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated)
 {
     PDEVICE_CONTEXT ctx = DeviceGetContext(Device);
@@ -85,6 +101,7 @@ NTSTATUS SpesBtEvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLI
     UNREFERENCED_PARAMETER(Translated);
 
     LogPrint("shutdown notification: %08x\n", SpesShutdownRegister(WdfDeviceGetDriver(Device), OnSystemShutdown));
+    WaitForRails();
     status = UartInit(&ctx->Uart);
     LogPrint("UartInit: %08x\n", status);
     if (!NT_SUCCESS(status)) {
