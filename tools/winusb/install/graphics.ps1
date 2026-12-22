@@ -12,8 +12,10 @@ $vk  = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
 $dlls = 'spesgpu_d3d10.dll', 'spesgpu_wgl.dll', 'libglapi.dll', 'spesgpu_vk.dll', 'spesgpu_icd.json', 'vulkan-1.dll'
 # the graphics driver last: it restarts the screen. Wi-Fi before it: it may cut a remote session
 $drivers = 'SpesTouch', 'SpesBattery', 'SpesButtons', 'SpesCpu', 'SpesBacklight', 'SpesAudio', 'SpesSpeaker', 'SpesModem',
-           'SpesVenus', 'SpesWwan', 'SpesWifi', 'SpesGpuW'
+           'SpesVenus', 'SpesWifi', 'SpesWwan', 'SpesGpuW'
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+$wwanId = (Get-CimInstance Win32_PnPEntity -Filter "Service='SpesWwan'" | Select-Object -First 1).PNPDeviceID
+$wwanId = if ($wwanId) { '^' + [regex]::Escape($wwanId) + '$' } else { '^$' }
 
 function Say($t) { Write-Host $t; Add-Content $log "$(Get-Date -f 'HH:mm:ss') $t" }
 
@@ -45,6 +47,12 @@ function InstallDriver($dir, $name, $hwid) {
     $ok = Pnp @('update', "`"$dir\$name.inf`"", "`"$hwid`"") $devcon
   }
   return $ok -and (SameFile (Running $name) "$dir\$name.sys")
+}
+
+# SpesWwan before v0.6 holds on to SpesWifi: with it running, the old SpesWifi stays loaded over the update and crashes (0x7E)
+function MobileData([bool]$on) {
+  $d = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object InstanceId -match $wwanId | Select-Object -First 1
+  if ($d) { Pnp $(if ($on) { '/enable-device' } else { '/disable-device' }), "`"$($d.InstanceId)`"" | Out-Null }
 }
 
 function StoreInfs($name) {   # all versions of one of our drivers that Windows has
@@ -82,6 +90,7 @@ if ($Undo) {
   }
   # from the driver store, not from the devices: without the GPU in the menu its device is not there
   $devcon = "$bak\devcon.exe"
+  MobileData $false
   foreach ($d in $st.Drivers) {
     $new = @(StoreInfs $d.Name | Where-Object Name -notin $d.Infs)
     if ($new -and (Test-Path "$bak\drivers\$($d.Name)")) {
@@ -90,7 +99,9 @@ if ($Undo) {
       if (-not (InstallDriver "$bak\drivers\$($d.Name)" $d.Name $(if (Device $d.Name) { $d.HwId }))) { Say '  after the restart' }
     }
   }
+  MobileData $true
   Rename-Item $bak "graphics-backup-undone-$(Get-Date -f yyyyMMdd-HHmmss)"
+  Write-VolumeCache -DriveLetter C
   Say 'The graphics setup from before is back. Restart Windows now.'
   exit 0
 }
@@ -123,6 +134,7 @@ if (-not (Test-Path "$bak\state.json")) {
   $k = GpuClassKey
   $gl = [bool]($k -and (Get-ItemProperty $k -Name OpenGLDriverName -ErrorAction SilentlyContinue))
   @{ OpenGL = $gl; Drivers = $use } | ConvertTo-Json -Depth 4 | Set-Content "$bak\state.json" -Encoding utf8   # last: marks the backup as complete
+  Write-VolumeCache -DriveLetter C   # a crash later must not cost the backup
 }
 
 Say 'Direct3D, OpenGL and Vulkan files'
@@ -140,10 +152,13 @@ foreach ($c in Get-ChildItem "$src\drivers\*\*.cer" | Sort-Object { (Get-FileHas
   foreach ($s in 'Root', 'TrustedPublisher') { certutil.exe -addstore -f $s $c.FullName | Out-Null }
 }
 $bad = @()
+MobileData $false
 foreach ($d in $use) {
   Say "Driver $($d.Name)$(if ($d.Name -eq 'SpesGpuW') { ': the screen may go black for a moment' })"
   if (-not (InstallDriver "$src\drivers\$($d.Name)" $d.Name $d.HwId)) { $bad += $d.Name }
+  if ($d.Name -eq 'SpesWwan') { MobileData $true }
 }
+MobileData $true
 # after the driver: its installation may have made a new key. Windows reads these values only when the adapter starts
 $k = GpuClassKey
 if ($k) {
@@ -151,6 +166,7 @@ if ($k) {
   New-ItemProperty $k -Name OpenGLVersion -PropertyType DWord -Value 1 -Force | Out-Null
   New-ItemProperty $k -Name OpenGLFlags -PropertyType DWord -Value 1 -Force | Out-Null
 } else { $bad += 'OpenGL registration' }
+Write-VolumeCache -DriveLetter C
 if ($bad) { Say "Not finished: $($bad -join ', '). See $log" }
 Say 'Done. Restart Windows now. If something is broken: undo-graphics.cmd (black screen: pick "Windows without GPU" in the menu first).'
 exit [int][bool]$bad
