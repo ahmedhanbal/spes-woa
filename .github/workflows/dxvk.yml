@@ -33,6 +33,8 @@ jobs:
           ar = 'aarch64-w64-mingw32-ar'
           strip = 'aarch64-w64-mingw32-strip'
           windres = 'aarch64-w64-mingw32-windres'
+          [built-in options]
+          cpp_args = ['-include', 'algorithm']
           [properties]
           needs_exe_wrapper = true
           [host_machine]
@@ -42,6 +44,7 @@ jobs:
           endian = 'little'
           E
           meson setup build dxvk --cross-file arm64.txt --buildtype release --strip --prefix "$PWD/out" --bindir arm64 --libdir arm64
+          ninja -C build -k 0
           ninja -C build install
           ls -la out/arm64
           file out/arm64/*.dll
