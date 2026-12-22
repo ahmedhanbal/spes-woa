@@ -238,6 +238,20 @@ index e9ce79b..ac45860 100644
     uint32_t submit_count;
  
     /* Address space and global fault count for this local_fd with DRM backend */
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index a0480b8..b9c3cb1 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -458,7 +458,9 @@ tu_image_update_layout(struct tu_device *device, struct tu_image *image,
+                        uint64_t modifier, const VkSubresourceLayout *plane_layouts)
+ {
+    enum a6xx_tile_mode tile_mode = TILE6_3;
++#if DETECT_OS_LINUX || DETECT_OS_BSD
+    image->vk.drm_format_mod = modifier;
++#endif
+ 
+    if (modifier == DRM_FORMAT_MOD_LINEAR) {
+       image->force_linear_tile = true;
 diff --git a/src/freedreno/vulkan/tu_knl.cc b/src/freedreno/vulkan/tu_knl.cc
 index 49001f7..e82d6d3 100644
 --- a/src/freedreno/vulkan/tu_knl.cc
@@ -431,10 +445,20 @@ index db9de56..452cc4f 100644
      defined(VK_USE_PLATFORM_XLIB_KHR) || \
      defined(VK_USE_PLATFORM_DISPLAY_KHR)
 diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
-index e614dae..047d999 100644
+index e614dae..b1ec65e 100644
 --- a/src/vulkan/wsi/wsi_common_win32.cpp
 +++ b/src/vulkan/wsi/wsi_common_win32.cpp
-@@ -356,6 +356,7 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
+@@ -35,8 +35,7 @@
+ 
+ #define D3D12_IGNORE_SDK_LAYERS
+ #include <dxgi1_4.h>
+-#include <directx/d3d12.h>
+-#include <dxguids/dxguids.h>
++#include <d3d12.h>
+ 
+ #include <dcomp.h>
+ 
+@@ -356,6 +355,7 @@ wsi_win32_surface_get_formats2(VkIcdSurfaceBase *icd_surface,
  
  static const VkPresentModeKHR present_modes_gdi[] = {
     VK_PRESENT_MODE_FIFO_KHR,
@@ -442,7 +466,7 @@ index e614dae..047d999 100644
  };
  static const VkPresentModeKHR present_modes_dxgi[] = {
     VK_PRESENT_MODE_IMMEDIATE_KHR,
-@@ -531,7 +532,8 @@ wsi_win32_image_init(VkDevice device_h,
+@@ -531,7 +531,8 @@ wsi_win32_image_init(VkDevice device_h,
     if (chain->dxgi)
        return VK_SUCCESS;
  
@@ -452,7 +476,7 @@ index e614dae..047d999 100644
     image->sw.dc = CreateCompatibleDC(chain->chain_dc);
     HBITMAP bmp = NULL;
  
-@@ -582,7 +584,8 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
+@@ -582,7 +583,8 @@ wsi_win32_swapchain_destroy(struct wsi_swapchain *drv_chain,
     for (uint32_t i = 0; i < chain->base.image_count; i++)
        wsi_win32_image_finish(chain, allocator, &chain->images[i]);
  
@@ -462,7 +486,7 @@ index e614dae..047d999 100644
  
     if (chain->surface->current_swapchain == chain)
        chain->surface->current_swapchain = NULL;
-@@ -646,7 +649,10 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
+@@ -646,7 +648,10 @@ wsi_win32_acquire_next_image(struct wsi_swapchain *drv_chain,
        }
     }
  
@@ -474,7 +498,7 @@ index e614dae..047d999 100644
     uint32_t index = chain->dxgi->GetCurrentBackBufferIndex();
     if (chain->images[index].state == WSI_IMAGE_DRAWING) {
        index = (index + 1) % chain->base.image_count;
-@@ -708,6 +714,19 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
+@@ -708,6 +713,19 @@ wsi_win32_queue_present_dxgi(struct wsi_win32_swapchain *chain,
     return VK_SUCCESS;
  }
  
@@ -494,7 +518,7 @@ index e614dae..047d999 100644
  static VkResult
  wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
                          uint32_t image_index,
-@@ -732,7 +751,9 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+@@ -732,7 +750,9 @@ wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
        ptr += image->base.row_pitches[0];
     }
     if (!StretchBlt(chain->chain_dc, 0, 0, chain->extent.width, chain->extent.height, image->sw.dc, 0, 0, chain->extent.width, chain->extent.height, SRCCOPY))
