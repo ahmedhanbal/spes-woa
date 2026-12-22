@@ -25,4 +25,30 @@ SpesArmCallSmc PROC
         ret
         ENDP
 
+;
+; VOID SpesDcacheFlush (PVOID Va, SIZE_T Size)
+; clean + invalidate every data cache line of the range to the point of coherency (line size from CTR_EL0)
+;
+        EXPORT  SpesDcacheFlush
+
+SpesDcacheFlush PROC
+        cbz     x1, done
+        mrs     x2, CTR_EL0
+        ubfx    x2, x2, #16, #4
+        mov     x3, #4
+        lsl     x3, x3, x2
+        add     x1, x0, x1
+        sub     x4, x3, #1
+        bic     x0, x0, x4
+        dsb     sy
+again
+        dc      civac, x0
+        add     x0, x0, x3
+        cmp     x0, x1
+        blo     again
+        dsb     sy
+done
+        ret
+        ENDP
+
         END

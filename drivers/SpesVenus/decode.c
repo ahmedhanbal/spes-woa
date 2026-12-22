@@ -21,6 +21,7 @@ typedef struct _DMA_BUF {
     ULONG     Type;
     BOOLEAN   InFw;
     BOOLEAN   InReadyQ;
+    BOOLEAN   Cached;     /* CPU-cached: SpesDcacheFlush before Venus writes and before the CPU reads */
 } DMA_BUF;
 
 typedef struct _READY_FRAME {
@@ -141,31 +142,38 @@ static ULONG CalcNv12UbwcSize(ULONG W, ULONG H)
 
 /* ---------------- DMA pool helpers ---------------- */
 
+VOID SpesDcacheFlush(PVOID Va, SIZE_T Size);    /* smc.asm: clean + invalidate to memory */
+
 static BOOLEAN AllocDma(DMA_BUF *B, ULONG Size, ULONG Type)
 {
     PHYSICAL_ADDRESS lo, hi, bound;
     ULONG sz = ALIGN_UP(Size, 4096u);
+    /* Only the linear pictures are read by the CPU. Uncached that ran at about 35 MB/s (1080p: 12 fps). */
+    BOOLEAN cached = (BOOLEAN)(Type == HFI_BUFFER_OUTPUT2);
 
     RtlZeroMemory(B, sizeof(*B));
     lo.QuadPart    = (LONGLONG)VENUS_DMA_LO;
     hi.QuadPart    = (LONGLONG)VENUS_DMA_HI;
     bound.QuadPart = 0;
-    B->Va = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(sz, lo, hi, bound, MmNonCached);
+    B->Va = (PUCHAR)MmAllocateContiguousMemorySpecifyCache(sz, lo, hi, bound,
+                                                          cached ? MmCached : MmNonCached);
     if (B->Va == NULL) {
         VLog("  AllocDma(%u B, type %u) failed\r\n", sz, Type);
         return FALSE;
     }
     RtlZeroMemory(B->Va, sz);
+    if (cached) SpesDcacheFlush(B->Va, sz);
     B->Pa   = (ULONGLONG)MmGetPhysicalAddress(B->Va).QuadPart;
     B->Size = sz;
     B->Type = Type;
+    B->Cached = cached;
     return TRUE;
 }
 
 static VOID FreeDma(DMA_BUF *B)
 {
     if (B->Va != NULL) {
-        MmFreeContiguousMemorySpecifyCache(B->Va, B->Size, MmNonCached);
+        MmFreeContiguousMemorySpecifyCache(B->Va, B->Size, B->Cached ? MmCached : MmNonCached);
         RtlZeroMemory(B, sizeof(*B));
     }
 }
@@ -237,6 +245,7 @@ static VOID QueueFillBuf(ULONG Sid, ULONG StreamId, DMA_BUF *B, ULONG Tag)
     pkt[8]  = (ULONG)B->Pa;     /* packet_buffer */
     pkt[9]  = 0u;               /* extradata_buffer */
     pkt[10] = 0u;               /* data (extradata_size) */
+    if (B->Cached) SpesDcacheFlush(B->Va, B->Size);
     B->InFw = TRUE;
     HfiWriteCmd(pkt);
 }
@@ -857,6 +866,7 @@ NTSTATUS VenusHandleIoctl(WDFFILEOBJECT FileObj, ULONG Code, PVOID InBuf, SIZE_T
             ULONG copyBytes = min(g_Sess.Nv12Size, (ULONG)(OutLen - sizeof(*oh)));
             g_Sess.ReadyHead++;
             KeMemoryBarrier();
+            if (opb->Cached) SpesDcacheFlush(opb->Va, opb->Size);   /* drop lines read ahead while Venus wrote */
             RtlCopyMemory((UCHAR *)OutBuf + sizeof(*oh), opb->Va, copyBytes);
             opb->InReadyQ = FALSE;
             QueueFillBuf(g_Sess.Sid, 1u, opb, rf.OpbIdx);
