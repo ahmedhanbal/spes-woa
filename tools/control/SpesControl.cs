@@ -4,9 +4,10 @@
 //   brightness                      WMI WmiMonitorBrightness, the same path as the Windows slider
 //   auto brightness, auto rotate    HKCU\Software\Spes, read twice a second by spessensors.exe
 //   rotate                          spessensors.exe rotate <0|90|180|270>
+//   SIM card, APN                   SimSlot and Apn in the parameters of the SpesWifi service (the modem driver), read at the start
 //   GPU switches                    HKLM\SOFTWARE\Spes\Gpu, and GpuMhz in the parameters of the SpesGpuW service
 // Runs without administrator rights. Saving GPU switches starts "SpesControl.exe set <name>=<value>..." elevated, which accepts
-// only the names and values in GpuSetting.All.
+// only the names and values in GpuSetting.All, and an APN name.
 // Build: csc /codepage:65001 /target:winexe /win32manifest:app.manifest /r:System.Management.dll SpesControl.cs
 using System;
 using System.Collections.Generic;
@@ -34,7 +35,8 @@ static class Native {
 // ---------------------------------------------------------------- GPU settings
 
 class GpuSetting {
-  const string Gpu = @"SOFTWARE\Spes\Gpu", Driver = @"SYSTEM\CurrentControlSet\Services\SpesGpuW\Parameters";
+  const string Gpu = @"SOFTWARE\Spes\Gpu", Driver = @"SYSTEM\CurrentControlSet\Services\SpesGpuW\Parameters",
+               Modem = @"SYSTEM\CurrentControlSet\Services\SpesWifi\Parameters";
   public string Key, Name; public int Default; public int[] Allowed;
   public static readonly GpuSetting D3D   = new GpuSetting { Key = Gpu, Name = "UmdEnable", Default = 1, Allowed = new[] { 0, 1 } };
   public static readonly GpuSetting D3D11 = new GpuSetting { Key = Gpu, Name = "D3D11Ddi",  Default = 0, Allowed = new[] { 0, 1, 2 } };
@@ -42,7 +44,19 @@ class GpuSetting {
   public static readonly GpuSetting VK    = new GpuSetting { Key = Gpu, Name = "VkEnable",  Default = 1, Allowed = new[] { 0, 1 } };
   // 0 = 300 MHz. Only the clocks already used on the phone; the stock kernel has more (up to 1260), untried here.
   public static readonly GpuSetting Clock = new GpuSetting { Key = Driver, Name = "GpuMhz", Default = 1025, Allowed = new[] { 0, 600, 785, 1025 } };
-  public static readonly GpuSetting[] All = { D3D, D3D11, GL, VK, Clock };
+  // 0 = the first card found (the modem prefers slot 1)
+  public static readonly GpuSetting Sim = new GpuSetting { Key = Modem, Name = "SimSlot", Default = 0, Allowed = new[] { 0, 1, 2 } };
+  public static readonly GpuSetting[] All = { D3D, D3D11, GL, VK, Clock, Sim };
+
+  // the APN: letters, digits, dot, dash, underscore; empty = from the driver's list for the network of the SIM
+  public static bool ApnOk(string a) { return a.Length <= 63 && Array.TrueForAll(a.ToCharArray(), c => c < 128 && (char.IsLetterOrDigit(c) || c == '.' || c == '-' || c == '_')); }
+  public static string ReadApn() {
+    try { using (var root = Root()) using (var k = root.OpenSubKey(Modem)) return (k == null ? null : k.GetValue("Apn") as string) ?? ""; }
+    catch (Exception) { return ""; }
+  }
+  static void WriteApn(string a) {
+    using (var root = Root()) using (var k = root.CreateSubKey(Modem)) { if (a.Length == 0) k.DeleteValue("Apn", false); else k.SetValue("Apn", a, RegistryValueKind.String); }
+  }
 
   static RegistryKey Root() { return RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64); }
   public int Read() {
@@ -59,15 +73,16 @@ class GpuSetting {
 
   // the elevated side: check everything first, then write
   public static int Set(string[] args, int first) {
-    var todo = new List<KeyValuePair<GpuSetting, int>>();
+    var todo = new List<KeyValuePair<GpuSetting, int>>(); string apn = null;
     for (int i = first; i < args.Length; i++) {
       var p = args[i].Split('='); int value;
+      if (p.Length == 2 && p[0] == "Apn" && ApnOk(p[1])) { apn = p[1]; continue; }
       GpuSetting s = p.Length == 2 ? Array.Find(All, x => x.Name == p[0]) : null;
       if (s == null || !int.TryParse(p[1], out value) || Array.IndexOf(s.Allowed, value) < 0) return 2;
       todo.Add(new KeyValuePair<GpuSetting, int>(s, value));
     }
-    if (todo.Count == 0) return 2;
-    try { foreach (var t in todo) t.Key.Write(t.Value); return 0; } catch (Exception) { return 1; }
+    if (todo.Count == 0 && apn == null) return 2;
+    try { foreach (var t in todo) t.Key.Write(t.Value); if (apn != null) WriteApn(apn); return 0; } catch (Exception) { return 1; }
   }
 }
 
@@ -236,6 +251,9 @@ class MainForm : Form {
   readonly Switch autoBright = new Switch("Auto brightness", null), autoRotate = new Switch("Auto rotate", null);
   readonly Switch d3d = new Switch("Direct3D", "Apps, browsers and the desktop"), d3d11 = new Switch("Direct3D 11.1 and video", "Hardware video decoding in apps"),
                   gl = new Switch("OpenGL", null), vk = new Switch("Vulkan", null);
+  readonly Tile saveSim; readonly List<Tile> sims = new List<Tile>(); int sim;
+  readonly TextBox apn = new TextBox { MaxLength = 63, BackColor = Look.Button, ForeColor = Look.Text, BorderStyle = BorderStyle.FixedSingle };
+  readonly Label simStatus = new Label { ForeColor = Look.Dim, TextAlign = ContentAlignment.MiddleLeft };
   readonly Tile save; readonly List<Tile> clocks = new List<Tile>(), turns = new List<Tile>();
   readonly Brightness bright = new Brightness();
   readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1000 };
@@ -260,6 +278,15 @@ class MainForm : Form {
     for (int i = 0; i < 4; i++) { int d = degrees[i]; turns.Add(new Tile(names[i], () => Rotate(d)) { Enabled = Find(Sensors) != null }); }
     display.Row(48, turns.ToArray());
 
+    var phone = new Card("Mobile data");
+    foreach (int n in GpuSetting.Sim.Allowed) { int slot = n; sims.Add(new Tile(n == 0 ? "Automatic" : "SIM " + n, () => { sim = slot; ShowSim(); }) { Tag = n }); }
+    phone.Row(48, sims.ToArray());
+    phone.Row(20, new Label { Text = "APN (empty = automatic)", ForeColor = Look.Dim, TextAlign = ContentAlignment.MiddleLeft });
+    apn.Font = Look.Font(17); phone.Row(34, apn);
+    saveSim = new Tile("Save", () => SaveSim());
+    phone.Row(48, saveSim); phone.Row(36, simStatus);
+    apn.TextChanged += (s, e) => ShowSim();
+
     var gpu = new Card("Graphics");
     gpu.Row(48, d3d); gpu.Row(48, d3d11); gpu.Row(40, gl); gpu.Row(40, vk);
     gpu.Row(20, new Label { Text = "GPU clock (MHz)", ForeColor = Look.Dim, TextAlign = ContentAlignment.MiddleLeft });
@@ -269,7 +296,7 @@ class MainForm : Form {
     gpu.Row(48, new Tile("All on", () => AllGpu(true)), new Tile("All off", () => AllGpu(false)), save);
     gpu.Row(36, status);
 
-    cards = new[] { restart, display, gpu };
+    cards = new[] { restart, display, phone, gpu };
     scroll.Controls.AddRange(cards); Controls.Add(scroll);
     scroll.ClientSizeChanged += (s, e) => Arrange();
 
@@ -282,7 +309,7 @@ class MainForm : Form {
     d3d.Flipped += v => { if (!v) d3d11.On = false; ShowGpu(); };
     d3d11.Flipped += v => { if (v) d3d.On = true; ShowGpu(); };
     poll.Tick += (s, e) => ReadUser();
-    LoadGpu(); ReadUser(); Arrange();
+    LoadGpu(); LoadSim(); ReadUser(); Arrange();
   }
 
   protected override void OnHandleCreated(EventArgs e) {
@@ -308,7 +335,7 @@ class MainForm : Form {
     var at = scroll.AutoScrollPosition; int left = gap, right = gap;
     scroll.SuspendLayout();
     foreach (var c in cards) {
-      bool second = cols == 2 && c == cards[2]; int h = c.Arrange(w);
+      bool second = cols == 2 && Array.IndexOf(cards, c) >= 2; int h = c.Arrange(w);
       c.Location = new Point(gap + (second ? w + gap : 0) + at.X, (second ? right : left) + at.Y);
       if (second) right += h + gap; else left += h + gap;
     }
@@ -387,14 +414,37 @@ class MainForm : Form {
     status.Text = n > 0 ? "Not saved yet." : "Off means software rendering. Changes need a restart.";
   }
   void Save() {
-    var c = Changes(); if (c.Count == 0) return;
+    var c = Changes(); if (c.Count == 0 || !Apply(c)) return;
+    LoadGpu(); status.Text = "Saved. Restart Windows to use the new settings.";
+    Shutdown("/r", "Saved. Restart Windows");
+  }
+  bool Apply(List<string> c) {
     try {
       using (var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, "set " + string.Join(" ", c)) { UseShellExecute = true, Verb = "runas" })) {
         p.WaitForExit();
-        if (p.ExitCode != 0) { Fail("The settings were not saved (code " + p.ExitCode + ")."); return; }
+        if (p.ExitCode != 0) { Fail("The settings were not saved (code " + p.ExitCode + ")."); return false; }
       }
-    } catch (Win32Exception e) { if (e.NativeErrorCode != 1223) Fail("Not saved: " + e.Message); return; }
-    LoadGpu(); status.Text = "Saved. Restart Windows to use the new settings.";
+    } catch (Win32Exception e) { if (e.NativeErrorCode != 1223) Fail("Not saved: " + e.Message); return false; }
+    return true;
+  }
+
+  // ---- SIM card and APN
+  void LoadSim() { sim = GpuSetting.Sim.Read(); apn.Text = GpuSetting.ReadApn(); ShowSim(); }
+  List<string> SimChanges() {
+    var c = new List<string>(); string a = apn.Text.Trim();
+    if (sim != GpuSetting.Sim.Read()) c.Add("SimSlot=" + sim);
+    if (a != GpuSetting.ReadApn()) c.Add("Apn=" + a);
+    return c;
+  }
+  void ShowSim() {
+    foreach (var t in sims) t.Selected = (int)t.Tag == sim;
+    bool ok = GpuSetting.ApnOk(apn.Text.Trim()), changed = SimChanges().Count > 0;
+    saveSim.Enabled = saveSim.Selected = ok && changed;
+    simStatus.Text = !ok ? "An APN has only letters, digits, dots and dashes." : changed ? "Not saved yet." : "Changes need a restart.";
+  }
+  void SaveSim() {
+    var c = SimChanges(); if (c.Count == 0 || !Apply(c)) return;
+    LoadSim(); simStatus.Text = "Saved. Restart Windows to use the new settings.";
     Shutdown("/r", "Saved. Restart Windows");
   }
 

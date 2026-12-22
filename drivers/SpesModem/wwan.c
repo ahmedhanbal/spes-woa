@@ -12,6 +12,7 @@
  * logged when it changes. Nothing here touches the data path (WDS / IPA come in stage 2).
  */
 #include "Modem.h"
+#include "apn_table.h"
 
 #define Out ModemOut
 
@@ -39,6 +40,7 @@ enum { CL_DMS, CL_NAS, CL_UIM, CL_WDS, CL_WDA, CL_DPM, CL_COUNT };
 #define UIM_CHANGE_PROV_SESSION 0x0038
 #define NAS_GET_SIGNAL_INFO  0x004F
 #define NAS_GET_SERVING_SYS  0x0024
+#define NAS_GET_HOME_NETWORK 0x0025
 
 #define POLL_MS  10000
 
@@ -62,6 +64,10 @@ STATIC UINT8   mSlotRaw[64];                  /* last slot-status TLV */
 STATIC UINT8   mProvSent;                     /* provisioning requests sent (bounded retries) */
 STATIC UINT8   mReg[6];                       /* reg, cs, ps, net, radio, n_radio */
 STATIC UINT16  mMcc, mMnc;
+STATIC UINT16  mHomeMcc, mHomeMnc;            /* of the SIM: right for the APN also when roaming */
+STATIC INT8    mWantSlot = -1;                /* SimSlot: 1 or 2, 0 = the first card found */
+STATIC UINT8   mGwSlot;                       /* slot of the primary subscription, 0 = none */
+STATIC UINT8   mDeactSent;
 STATIC CHAR8   mOper[32];
 STATIC INT32   mRsrp = 1, mRsrq, mSnr, mRssi;
 
@@ -91,7 +97,7 @@ STATIC CONST CHAR8 *RadioName(UINT8 R)
 
 STATIC VOID Send(UINTN C, UINT16 Msg, CONST VOID *Tlvs, UINT16 TlvLen)
 {
-  UINT8 b[128];
+  UINT8 b[256];
 
   if (!mCl[C].Up || 7 + TlvLen > sizeof (b)) {
     return;
@@ -166,12 +172,17 @@ STATIC VOID Str(CONST UINT8 *V, UINT16 L, CHAR8 *Out, UINTN Max)
 #define WDS_START_NETWORK      0x0020
 #define WDS_GET_PKT_STATS      0x0024
 #define WDS_GET_CURRENT_SET    0x002D
-#define DEFAULT_APN            "ufone.pinternet"
+/*
+ * APN: SpesWifi\Parameters\Apn if set, else the rows of apn_table.h for the home network of the SIM, one after the
+ * other until the network accepts one, last without an APN (the network picks its default).
+ */
+#define APN_LAST               0xFFFF
 
 STATIC INT8    mDataOn = -1;
 STATIC BOOLEAN mStartSent, mSettingsSent, mFormatSent, mBound, mSeqStarted;
 STATIC UINT32  mPdh;
 STATIC CHAR8   mApn[64];
+STATIC UINT16  mApnTry;                       /* 0 = registry, n = nth row for this network, APN_LAST = none */
 STATIC UINT32  mLocalIp4, mMaskIp4, mGwIp4, mDns1Ip4, mDns2Ip4, mMtu;
 STATIC UINT16  mPingSent, mPingReplies, mOtherIp4Rx;
 STATIC UINTN   mLastPingMs, mPingTxMs[8];
@@ -273,15 +284,17 @@ VOID WwanTxPoll(VOID)
   }
 }
 
-STATIC CONST CHAR8 *GetApn(VOID)
+STATIC CONST APN_ROW *ApnRow(UINT16 N)
 {
-  if (mApn[0] == 0) {
-    if (!SpesRegGetAscii (MODEM_PARAMS, L"Apn", mApn, sizeof (mApn))) {
-      AsciiStrnCpyS (mApn, sizeof (mApn), DEFAULT_APN, sizeof (mApn) - 1);
+  UINT16 mcc = mHomeMcc != 0 ? mHomeMcc : mMcc, mnc = mHomeMcc != 0 ? mHomeMnc : mMnc;
+  UINTN i;
+
+  for (i = 0; i < ARRAY_SIZE (mApnTable); i++) {
+    if (mApnTable[i].Mcc == mcc && mApnTable[i].Mnc == mnc && --N == 0) {
+      return &mApnTable[i];
     }
-    Out ("  wwan: APN \"%a\"\r\n", mApn);
   }
-  return mApn;
+  return NULL;
 }
 
 STATIC BOOLEAN DataOn(VOID)
@@ -416,20 +429,45 @@ STATIC VOID WdaRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
   BindMuxPort ();                                 /* accepted (or all variants failed): go on */
 }
 
+STATIC UINT16 PutStr(UINT8 *T, UINT16 N, UINT8 Type, CONST CHAR8 *S)
+{
+  UINT16 l = (UINT16)MIN (AsciiStrLen (S), 63);
+
+  T[N] = Type; *(UINT16 *)(T + N + 1) = l;
+  CopyMem (T + N + 3, S, l);
+  return (UINT16)(N + 3 + l);
+}
+
+/* libqmi: 0x14 APN, 0x16 authentication (bit 0 PAP, bit 1 CHAP), 0x17 user, 0x18 password, 0x19 IP family */
 STATIC VOID StartNetwork(VOID)
 {
-  CONST CHAR8 *apn = GetApn ();
-  UINT8 t[3 + 64 + 4];
-  UINT16 n = 0, l = (UINT16)AsciiStrLen (apn);
+  CONST APN_ROW *row = NULL;
+  UINT8 t[3 * 66 + 8];
+  UINT16 n = 0;
 
-  if (l > 63) {
-    l = 63;
+  if (mApnTry == 0 && !SpesRegGetAscii (MODEM_PARAMS, L"Apn", mApn, sizeof (mApn))) {
+    mApnTry = 1;
   }
-  t[n++] = 0x14; *(UINT16 *)(t + n) = l; n += 2;
-  CopyMem (t + n, apn, l); n = (UINT16)(n + l);
+  if (mApnTry != 0 && mApnTry != APN_LAST) {
+    row = ApnRow (mApnTry);
+    if (row == NULL) {
+      mApnTry = APN_LAST;
+    } else {
+      AsciiStrnCpyS (mApn, sizeof (mApn), row->Apn, sizeof (mApn) - 1);
+    }
+  }
+  if (mApnTry != APN_LAST) {
+    n = PutStr (t, n, 0x14, mApn);
+    if (row != NULL && row->User[0] != 0) {
+      t[n++] = 0x16; *(UINT16 *)(t + n) = 1; n += 2; t[n++] = 3;
+      n = PutStr (t, n, 0x17, row->User);
+      n = PutStr (t, n, 0x18, row->Pass);
+    }
+  }
   t[n++] = 0x19; *(UINT16 *)(t + n) = 1; n += 2; t[n++] = 4;      /* IPv4 */
   mStartSent = TRUE;
-  Out ("  wwan: WDS START_NETWORK apn \"%a\" IPv4\r\n", apn);
+  Out ("  wwan: WDS START_NETWORK apn \"%a\" (%a), home network %03u-%02u, IPv4\r\n", mApnTry == APN_LAST ? "" : mApn,
+       mApnTry == 0 ? "set by hand" : mApnTry == APN_LAST ? "network default" : "from the list", mHomeMcc, mHomeMnc);
   Send (CL_WDS, WDS_START_NETWORK, t, n);
 }
 
@@ -565,6 +603,10 @@ STATIC VOID WdsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
         vt = *(CONST UINT16 *)v; vr = *(CONST UINT16 *)(v + 2);
       }
       Out ("  wwan: START_NETWORK failed: error %u, call end reason %u, verbose type %u reason %u\r\n", err, reason, vt, vr);
+      if (mApnTry != APN_LAST) {
+        mApnTry++;
+        StartNetwork ();
+      }
       return;
     }
     if ((v = Tlv (D, Len, 0x01, &l)) != NULL && l >= 4) {
@@ -612,6 +654,21 @@ STATIC VOID WdsRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
   }
 }
 
+/* Which SIM is used, chosen in Spes Control; read once, a change needs a restart */
+#define SIM_WAIT_MS  60000
+
+STATIC BOOLEAN mSlotGaveUp;
+
+STATIC INT8 WantSlot(VOID)
+{
+  if (mWantSlot < 0) {
+    UINT32 v = SpesRegGetDword (MODEM_PARAMS, L"SimSlot", 0);
+    mWantSlot = (INT8)(v <= 2 ? v : 0);
+    Out ("  wwan: SimSlot=%u%a\r\n", (UINT32)mWantSlot, mWantSlot == 0 ? " (first card found)" : "");
+  }
+  return mWantSlot;
+}
+
 STATIC VOID Poll(VOID)
 {
   Send (CL_DMS, DMS_GET_OPER_MODE, NULL, 0);
@@ -619,6 +676,18 @@ STATIC VOID Poll(VOID)
   Send (CL_UIM, UIM_GET_SLOT_STATUS, NULL, 0);
   Send (CL_NAS, NAS_GET_SERVING_SYS, NULL, 0);
   Send (CL_NAS, NAS_GET_SIGNAL_INFO, NULL, 0);
+  if (mReg[0] == 1 && mHomeMcc == 0) {
+    Send (CL_NAS, NAS_GET_HOME_NETWORK, NULL, 0);
+  }
+  if (WantSlot () > 0 && mGwSlot != WantSlot ()) {
+    if (ModemMs () > SIM_WAIT_MS && !mSlotGaveUp) {
+      mSlotGaveUp = TRUE;
+      Out ("  wwan: no usable SIM in slot %u, taking the other one\r\n", (UINT32)mWantSlot);
+      mWantSlot = 0;
+      ZeroMem (mCardRaw, sizeof (mCardRaw));      /* look at the card status again */
+    }
+    return;                                       /* no data call on the wrong SIM */
+  }
   if (mCl[CL_WDS].Up && mCl[CL_WDA].Up && !mFormatSent && !mDpmDone && mReg[0] == 1 && mReg[2] == 1 && DataOn ()) {
     if (mCl[CL_DPM].Up && !mSeqStarted) {
       mSeqStarted = TRUE;
@@ -794,11 +863,29 @@ STATIC VOID Provision(UINT8 Slot, CONST UINT8 *Aid, UINT8 AidLen)
   Send (CL_UIM, UIM_CHANGE_PROV_SESSION, t, n);
 }
 
+/* The modem activates slot 1 on its own; TLV 0x01 {session 0 = primary GW, activate 0} takes that back */
+STATIC VOID Deactivate(VOID)
+{
+  UINT8 t[5] = { 0x01, 2, 0, 0, 0 };
+
+  if (mDeactSent >= 3 || !SimOn ()) {
+    return;
+  }
+  mDeactSent++;
+  ZeroMem (mReg, sizeof (mReg));
+  mHomeMcc = 0;
+  Out ("  wwan: slot %u is active, slot %u is wanted: deactivating (try %u)\r\n", mGwSlot, (UINT32)mWantSlot, mDeactSent);
+  Send (CL_UIM, UIM_CHANGE_PROV_SESSION, t, sizeof (t));
+}
+
 STATIC VOID CardStatus(CONST UINT8 *V, UINT16 L)
 {
   CONST UINT8 *p = V + 9, *end = V + L;
   UINT8 slot, nSlots = (L >= 9) ? V[8] : 0, app;
   BOOLEAN first = TRUE, gwProvisioned = (L >= 2) && *(CONST UINT16 *)V != 0xFFFF;
+  INT8 want = WantSlot ();
+
+  mGwSlot = gwProvisioned ? (UINT8)(V[1] + 1) : 0;      /* index: application in the low byte, slot in the high one */
 
   ZeroMem (mCard, sizeof (mCard));
   for (slot = 0; slot < nSlots && p + 6 <= end; slot++) {
@@ -823,7 +910,10 @@ STATIC VOID CardStatus(CONST UINT8 *V, UINT16 L)
       if (state == 1 && first) {
         mCard[2] = p[0]; mCard[3] = p[1]; mCard[4] = q[1]; mCard[5] = q[2]; mCard[6] = q[3];
       }
-      if (state == 1 && !gwProvisioned && (p[0] == 2 || p[0] == 1)) {   /* USIM (or SIM) */
+      if (state == 1 && gwProvisioned && want == slot + 1 && mGwSlot != want && (p[0] == 2 || p[0] == 1)) {
+        Deactivate ();                                  /* the wanted SIM is there: its reply reads the status again */
+      }
+      if (state == 1 && !gwProvisioned && (want == 0 || want == slot + 1) && (p[0] == 2 || p[0] == 1)) {   /* USIM (or SIM) */
         Provision ((UINT8)(slot + 1), p + 7, aidLen);
         gwProvisioned = TRUE;
       }
@@ -905,6 +995,12 @@ STATIC VOID NasRx(UINT16 Msg, CONST UINT8 *D, UINT32 Len)
       CopyMem (mReg, r, sizeof (r));
       Out ("  wwan: network %a, cs %u ps %u, radio %a, operator %03u-%02u \"%a\"\r\n",
            r[0] < ARRAY_SIZE (reg) ? reg[r[0]] : "?", r[1], r[2], RadioName (r[4]), mMcc, mMnc, mOper);
+    }
+  } else if (Msg == NAS_GET_HOME_NETWORK) {
+    if ((v = Tlv (D, Len, 0x01, &l)) != NULL && l >= 4) {      /* u16 mcc, u16 mnc, name */
+      mHomeMcc = *(CONST UINT16 *)v;
+      mHomeMnc = *(CONST UINT16 *)(v + 2);
+      Out ("  wwan: home network %03u-%02u, SIM slot %u\r\n", mHomeMcc, mHomeMnc, mGwSlot);
     }
   } else if (Msg == NAS_GET_SIGNAL_INFO) {
     /* TLV 0x14 LTE: i8 rssi, i8 rsrq, i16 rsrp, i16 snr (0.1 dB) */

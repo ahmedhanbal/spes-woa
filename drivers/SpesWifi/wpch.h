@@ -17,7 +17,7 @@
 #include "wlanif.h"
 #include "../spes_cfg.h"
 
-#define SPES_WIFI_VERSION  "v0.34"
+#define SPES_WIFI_VERSION  "v0.35"
 #define WIFI_PARAMS        SPES_SVC_PARAMS(L"SpesWifi")
 #define SPES_WIFI_TAG      'iWzT'
 
