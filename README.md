@@ -179,6 +179,10 @@ Then install the drivers as described in `INSTALL.txt` in the drivers zip.
  - Initially Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same Bengal SoC family.
  - Uses [Project Silicium](https://github.com/Project-Silicium) for UEFI menu 
 
+## License
+
+[BSD-2-Clause-Patent](LICENSE). Some parts keep other licenses (MS-PL, GPL-2.0, ISC, MIT): see [NOTICE.md](NOTICE.md).
+
 ## Directory structure
 
 ```
