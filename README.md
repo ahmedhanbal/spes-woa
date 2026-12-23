@@ -20,6 +20,8 @@ Windows 11 on ARM (Windows-on-ARM, WoA) for the **Redmi Note 11 (spes, SM6225)**
 
 Windows 11 Pro ARM64 (22H2, build 22621) dual booted by shrinking android userdata parition.
 
+Windows image used: `22621.1_MULTI_ARM64_EN-US.iso` from [archive.org](https://archive.org/details/22621.1-multi-arm-64-en-us_202408).
+
 Legend: ✅ works · 🚧 in progress · ❌ not working
 
 | Area | Feature | Status | Description |
@@ -31,20 +33,22 @@ Legend: ✅ works · 🚧 in progress · ❌ not working
 | | Brightness | ✅ Works | Auto-brightness via ADSP ambient-light sensor; readable down to 0% |
 | **GPU (Adreno 610)** | Desktop (WDDM/DWM) | ✅ Works | Hardware-accelerated desktop at 1025 MHz, up to 60 fps direct scanout |
 | | Direct3D 10 | ✅ Works | `d3d10umd`, DWM-only by default |
-| | OpenGL | ✅ Works | Mesa Freedreno WGL ICD, OpenGL 4.6; **not yet wired into Edge / UWP apps** |
-| | Direct3D 11 | 🚧 In progress | UMD work started |
-| | Vulkan | 🚧 In progress | Turnip ICD planned (design only, not implemented) |
-| | Video decode (DXVA2) | 🚧 In progress | Depends on the Direct3D 11 video DDIs above |
+| | OpenGL | ✅ Works | Mesa Freedreno WGL ICD, OpenGL 4.6 |
+| | Direct3D 11 | ✅ Works | 11.1 driver interface for all apps |
+| | Vulkan | ✅ Works | Mesa Turnip ICD |
+| | Video decode (Direct3D 11) | 🚧 In progress | Works through Venus, still slow: about 21 fps at 720p |
 | **Audio** | Speakers | ✅ Works | Stereo output via the Elite ADSP audio path |
 | | Headphone jack | ✅ Works | 3.5 mm output, inline mic, plug detection |
 | | Microphones | ✅ Works | Dual-mic (`AMIC1` + `AMIC3`) adaptive noise reduction |
 | **Connectivity** | Wi-Fi | ✅ Works | WPA2, 802.11g/n |
 | | Bluetooth | ✅ Works | WCN3950, Classic + BLE, pairing and file transfer via the inbox Bluetooth stack |
 | | USB host | ✅ Works | Drive must be attached while the boot menu is on screen |
-| **SIMs** | Mobile data | ✅ Works | 4G LTE over IPA/GSI |
+| | microSD | ✅ Works | SDHC2, about 19 MB/s read, 14 MB/s write |
+| **SIMs** | Mobile data | ✅ Works | 4G LTE over IPA/GSI, SIM 1 or 2, APN list and custom APN |
 | | Calls | 🚧 In progress | Design only; Not yet implemented |
 | **Sensors** | Accelerometer, gyro, magnetometer | ✅ Works | Exposed via the ADSP sensors hub |
 | | Auto-rotate | ✅ Works | Driven by the accelerometer, with a toggle |
+| **Control app** | Spes Control | ✅ Works | Display, mobile data, graphics and restart options |
 | **Power** | Battery level | ✅ Works | - |
 | | Screen lock | ✅ Works | Power button locks Windows and turns the OLED off; wakes cleanly |
 | | Sleep / standby | ❌ Not working | Full Modern Standby (S0ix) not implemented; screen-off only (see Power below) |
