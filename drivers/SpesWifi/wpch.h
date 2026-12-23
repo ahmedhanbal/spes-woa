@@ -17,7 +17,7 @@
 #include "wlanif.h"
 #include "../spes_cfg.h"
 
-#define SPES_WIFI_VERSION  "v0.35"
+#define SPES_WIFI_VERSION  "v0.36"
 #define WIFI_PARAMS        SPES_SVC_PARAMS(L"SpesWifi")
 #define SPES_WIFI_TAG      'iWzT'
 
@@ -38,8 +38,8 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SPES_WIFI_DEVICE, WifiDev);
 /* the one device (root-enumerated, single instance): core callbacks come without a handle */
 extern SPES_WIFI_DEVICE *g_Wifi;
 
-/* our station MAC until the persist one is read (locally administered "SPES") */
-extern const UCHAR g_WifiMac[6];
+/* our station MAC, set in DriverEntry (SpesOwnMac) */
+extern UCHAR g_WifiMac[6];
 
 /* wcaps.cpp */
 NTSTATUS WifiSetCapabilities(_In_ WDFDEVICE Device);

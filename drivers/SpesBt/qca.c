@@ -196,8 +196,7 @@ static NTSTATUS QcaChangeBaud(PGENI_UART U, ULONG Baud, UCHAR QcaBaudCode)
 static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode, BOOLEAN IsWcn3950)
 {
     ULONG off = 0, tl, type, length, idx;
-    /* Locally administered BT MAC matching SpesWifi 02:53:50:45:53:11 -> 02:53:50:45:53:12 (LSB first) */
-    static const UCHAR bdaddr[6] = { 0x12, 0x53, 0x45, 0x50, 0x53, 0x02 };
+    UCHAR mac[6];
 
     if (Size < 8) return;
 
@@ -228,8 +227,11 @@ static VOID QcaPatchNvm(PUCHAR Data, ULONG Size, UCHAR BaudCode, BOOLEAN IsWcn39
             break;
         }
         if (tagId == EDL_TAG_ID_BD_ADDR && tagLen == 6) {
-            RtlCopyMemory(tdata, bdaddr, 6);
-            LogPrint("QCA NVM: patched BD_ADDR -> 02:53:50:45:53:12\n");
+            SpesOwnMac(mac, 1);                  /* the Wi-Fi address + 1, LSB first */
+            for (ULONG i = 0; i < 6; i++) {
+                tdata[i] = mac[5 - i];
+            }
+            LogPrint("QCA NVM: patched BD_ADDR\n");
         } else if (tagId == EDL_TAG_ID_HCI && tagLen >= 3) {
             /* Disable IBS (bit 7 = 0x80) so pure H4 runs without sleep tokens, and set operating baud.
                Mainline btqca.c: WCN3950 uses data[1] for baud, WCN3990 uses data[2]. */

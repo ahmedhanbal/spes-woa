@@ -8,7 +8,7 @@
 #include "../spes_shutdown.h"
 
 SPES_WIFI_DEVICE *g_Wifi;
-const UCHAR g_WifiMac[6] = { 0x02, 0x53, 0x50, 0x45, 0x53, 0x11 };
+UCHAR g_WifiMac[6];
 
 extern "C" DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
@@ -183,6 +183,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     LogOpen();
     WwanBridgeInit();
     WLOG("\r\n==== SpesWifi " SPES_WIFI_VERSION " ====\r\n");
+    SpesOwnMac(g_WifiMac, 0);
     WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
     config.EvtDriverUnload = EvtDriverUnload;
     config.DriverPoolTag = SPES_WIFI_TAG;

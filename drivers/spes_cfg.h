@@ -118,6 +118,22 @@ static __inline VOID SpesRegDeleteValue(_In_ PCWSTR KeyPath, _In_ PCWSTR ValueNa
     }
 }
 
+/* Our network addresses, locally administered: 02:53:50 + the low 24 bits of SpesWifi's MacId, Bluetooth one higher.
+ * The first start of a release image picks a random even MacId: phones with the same address disturb each other. */
+#define SPES_MAC_ID_DEFAULT     0x455311u
+
+static __inline VOID SpesOwnMac(_Out_writes_(6) PUCHAR Mac, _In_ ULONG Add)
+{
+    ULONG id = SpesRegGetDword(SPES_SVC_PARAMS(L"SpesWifi"), L"MacId", SPES_MAC_ID_DEFAULT) + Add;
+
+    Mac[0] = 0x02;
+    Mac[1] = 0x53;
+    Mac[2] = 0x50;
+    Mac[3] = (UCHAR)(id >> 16);
+    Mac[4] = (UCHAR)(id >> 8);
+    Mac[5] = (UCHAR)id;
+}
+
 static __inline BOOLEAN SpesRegConsumeDword(_In_ PCWSTR KeyPath, _In_ PCWSTR ValueName)
 {
     ULONG val = 0;
