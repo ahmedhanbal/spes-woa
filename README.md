@@ -60,6 +60,121 @@ Do not install Windows 11 24H2 or later: it does not start on this SoC. The step
 phone only, and changing partitions or boot slots can cost you your data. Details and measured facts: `docs/spes/HANDOFF.md`.
 What comes next: `docs/spes/ROADMAP.md`.
 
+## Try it out
+
+**At your own risk, and only on the Redmi Note 11 (spes).** You need an unlocked bootloader, OrangeFox recovery, a Windows PC with
+WSL (Ubuntu), Git Bash, Python, adb and fastboot. Copy everything you want to keep to another device first.
+
+There are two ways:
+
+| | USB drive | Internal storage |
+| --- | --- | --- |
+| Needs | OTG adapter and a USB drive of 32 GB or more | 30 GB or more free in Android |
+| Changes on the phone | only the boot image, or nothing at all | Android's `userdata` is made smaller, two new partitions |
+| Risk | low | **you can lose all data on the phone** |
+
+Start with the USB drive.
+
+### 1. Prepare on the PC (both ways)
+
+1. Download the files of the [latest release](https://github.com/ahmedhanbal/spes-woa/releases/latest), unpack the zips and clone this repo.
+2. Download [22621.1_MULTI_ARM64_EN-US.iso](https://archive.org/details/22621.1-multi-arm-64-en-us_202408) and mount it. `E:` is used below.
+3. In WSL, in the folder of this repo, take the registry files out of the image and prepare them. Use `usb` for the USB drive and
+   `internal` for internal storage. If the ISO has `install.wim`, use that name.
+
+   ```bash
+   sudo apt install wimtools python3-hivex
+   sudo mkdir -p /mnt/e && sudo mount -t drvfs E: /mnt/e
+   wimlib-imagex extract /mnt/e/sources/install.esd 2 /Windows/System32/config/SYSTEM /Windows/System32/config/SOFTWARE --dest-dir=hives
+   python3 tools/winpe/hive.py usb hives/SYSTEM hives/SOFTWARE
+   ```
+4. The Windows user is called `user` and has no password. Name and time zone are in `tools/winusb/unattend.xml`. The user must not be
+   called `SPES`.
+
+### 2a. USB drive
+
+In PowerShell as administrator. **This erases the drive.** Take serial and size from the first command, the size in whole GB, rounded down.
+
+```powershell
+Get-Disk | Format-Table Number, FriendlyName, BusType, SerialNumber, @{n='GB';e={[math]::Floor($_.Size/1GB)}}
+powershell -ExecutionPolicy Bypass -File tools\winusb\build-usb.ps1 -Serial <serial> -SizeGB <GB> -Image C:\spes\usb.vhdx -Iso E:\ -Drivers <unpacked zip>\drivers -Hives hives
+```
+
+It must end with `RESULT: OK`. Go on with step 3 and connect the drive before the boot menu appears.
+
+### 2b. Internal storage, by shrinking userdata
+
+Do not start Android between the steps of the script: Android grows `userdata` back at every start.
+
+1. Back up your data to another device. Start OrangeFox and **enter your pattern or passcode, so that your data is decrypted**. You must see
+   your files in its file manager. The script stops if data is still encrypted.
+2. In Git Bash, in the unpacked `internal-install` zip (adb inside WSL does not see the phone). If `python3` is not found, put
+   `PYTHON=python` in front. 30 is the size for Windows in GB. The script saves the partition table, checks
+   the file system and asks before every change:
+
+   ```bash
+   ./shrink-userdata.sh backup 30
+   ```
+3. Start Android and check that your apps and files are there. Keep a copy of the `backup` folder on the PC.
+4. Build Windows for the new partitions, in PowerShell as administrator, with the registry files made with `internal`:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\winufs\build-ufs.ps1 -Gpt <backup folder>\image -Out C:\spes\ufs -Iso E:\ -Drivers <unpacked zip>\drivers -Hives hives
+   ```
+5. Start OrangeFox again and write it. This only touches the new partitions `esp` and `win`:
+
+   ```bash
+   ./write-ufs.sh /c/spes/ufs backup/image ./apply_image
+   ```
+
+Never write the old partition table back after this.
+
+If the script stops with **DO NOT START ANDROID**, leave the phone in recovery, keep the `backup` folder and open an issue.
+
+### 3. Boot menu
+
+Test it first, this writes nothing to the phone:
+
+```
+fastboot boot boot.img
+```
+
+To keep it, look at the active slot:
+
+```
+fastboot getvar current-slot
+```
+
+Only if it is `a`:
+
+```
+fastboot flash boot_b boot.img
+fastboot set_active b
+fastboot reboot
+```
+
+If it is `b`, do not flash: Android starts from that slot. Use `fastboot boot` instead.
+
+The menu starts Windows after 5 seconds. Back to Android: the Android tile in the menu, or `fastboot set_active a`.
+
+### 4. Firmware and drivers
+
+Windows starts with touch and Spes Control. The other drivers need firmware from **your own phone**. On rooted Android run `adb shell`,
+`su`, then:
+
+```sh
+mkdir -p /sdcard/fw/efs /sdcard/fw/gpu
+for p in modemst1 modemst2 fsg fsc; do dd if=/dev/block/by-name/$p of=/sdcard/fw/efs/$p.bin; done
+cp -r /vendor/firmware_mnt/image /sdcard/fw/image
+cp -r /vendor/bt_firmware/image /sdcard/fw/bt
+cp /vendor/firmware/a610_zap.* /vendor/firmware/a630_sqe.fw /sdcard/fw/gpu/
+```
+
+Copy the folder `fw` to `C:\Windows\System32\drivers\spes\` in Windows and delete it from the phone. `fw/efs` holds your IMEI and
+calibration: never share it and never use the files of another phone.
+
+Then install the drivers as described in `INSTALL.txt` in the drivers zip.
+
 ## Credits
  - Initially Based on [topaz-woa](https://github.com/MakrSas/topaz-woa) for the Redmi Note 12 4G, which has the same Bengal SoC family.
  - Uses [Project Silicium](https://github.com/Project-Silicium) for UEFI menu 

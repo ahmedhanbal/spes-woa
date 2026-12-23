@@ -163,7 +163,7 @@ Wi-Fi and modem:
 
 Storage and boot:
 - Shrinking userdata: the kernel ioctl works, but vold grows the file system again at the next start unless the partition ends where
-  the file system ends. Leftover SIT journal entries can make it unmountable: test with a read-only mount first.
+  the file system ends. Leftover SIT journal entries can make it unmountable: test with a read-only mount first. All steps: `tools/winufs/shrink-userdata.sh`.
 - A BCD made for a mounted VHDX names the file on the PC; keep only the partition and disk GUIDs.
 - Slots: ABL switches by itself when the active slot is unbootable and the other one is successful and not unbootable. Never flip
   only the active bit. `bootctl set-active-boot-slot 1` in Android or OrangeFox selects our menu in `boot_b`.
